@@ -1,0 +1,26 @@
+# Archivio foto – sul NAS: /volume3/docker/archivio-foto/docker-compose.yaml (UGOS → Docker → Progetti)
+# Il codice e' dentro l'immagine (costruita da GitHub): sul NAS non servono altri file.
+# Token e chat ID Telegram si scrivono SOLO qui sul NAS, mai nel repository.
+services:
+  archivio-foto:
+    image: ghcr.io/matteolik/archivio-foto:latest
+    container_name: archivio-foto
+    restart: unless-stopped
+    ports:
+      - "8077:8080"
+    environment:
+      - TZ=Europe/Rome
+      - QUALITA_JPEG=92
+      - VIDEO_MAX_LATO=1920   # video al massimo Full HD (compatibili con tutto); 0 = risoluzione originale
+      - TELEGRAM_TOKEN=INCOLLA_TOKEN_BOT
+      - TELEGRAM_CHAT_ID=INCOLLA_CHAT_ID
+    volumes:
+      - /volume3/docker/archivio-foto/in-arrivo:/in-arrivo
+      - /volume1/Archivio/Foto:/foto
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/salute', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s

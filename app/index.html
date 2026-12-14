@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Archivio foto">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#f6f4ef">
+<link rel="apple-touch-icon" href="/icona.png">
+<link rel="manifest" href="/manifest.json">
+<title>Archivio foto</title>
+<style>
+* { box-sizing:border-box; -webkit-tap-highlight-color: transparent; }
+.nascosto { display:none !important; }
+.invisibile { position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none; }
+pre { white-space:pre-wrap; font:inherit; margin:0; }
+#anteprima { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; }
+.mini { aspect-ratio:1; border-radius:10px; overflow:hidden; display:flex; align-items:center; justify-content:center; font-weight:600; }
+.mini img { width:100%; height:100%; object-fit:cover; display:block; }
+@media (hover: none) { .zona { display:none !important; } }
+progress { -webkit-appearance:none; appearance:none; width:100%; height:8px; border:none; border-radius:99px; overflow:hidden; }
+progress::-webkit-progress-bar { border-radius:99px; }
+progress::-webkit-progress-value { border-radius:99px; transition:width .3s; }
+:root { --sf:#f6f4ef; --c1:#ffffff; --c2:#ece8df; --bordo:#e2ddd2; --t:#1f2421; --t2:#6b706c; --t3:#a3a7a2;
+         --acc:#1f6f5c; --acc2:#e4efea; --su-acc:#ffffff; --ok:#1f6f5c; --ko:#c2410c; --alone:#dcebe4; --ombra:#1f6f5c55; }
+@media (prefers-color-scheme: dark) { :root { --sf:#111412; --c1:#1a1e1c; --c2:#252a27; --bordo:#2e3430; --t:#eef0ee; --t2:#9aa19c; --t3:#59605b;
+         --acc:#5cc3a3; --acc2:#1d2b26; --su-acc:#0c1a15; --ok:#5cc3a3; --ko:#ff8a65; --alone:#16241f; --ombra:#5cc3a333; } }
+body { margin:0; background:var(--sf); color:var(--t); font:16px/1.45 -apple-system, system-ui, sans-serif;
+       padding: max(20px, env(safe-area-inset-top)) 18px calc(30px + env(safe-area-inset-bottom));
+       background-image: radial-gradient(120% 55% at 50% -10%, var(--alone) 0%, transparent 60%); min-height:100vh; }
+.testa { display:flex; align-items:center; gap:12px; margin:26px 0 28px; }
+.logo { width:44px; height:44px; border-radius:12px; background:var(--acc); color:var(--su-acc); display:flex; align-items:center; justify-content:center; }
+h1 { font-size:24px; margin:0; letter-spacing:-.3px; }
+.sotto { color:var(--t2); font-size:14px; margin:0; }
+.etichetta { font-size:12px; letter-spacing:1.2px; text-transform:uppercase; color:var(--t2); margin:0 0 8px; font-weight:600; }
+#nome { width:100%; background:transparent; border:none; border-bottom:1.5px solid var(--bordo); color:var(--t); font:600 26px -apple-system, system-ui, sans-serif;
+        padding:6px 0 10px; outline:none; border-radius:0; }
+#nome:focus { border-color:var(--acc); }
+#nome::placeholder { color:var(--t3); }
+.blocco { margin-bottom:26px; }
+.tela { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; min-height:190px; border-radius:20px;
+        background:var(--c1); border:1.5px dashed var(--bordo); color:var(--t2); cursor:pointer; text-align:center; padding:20px; }
+.tela b { color:var(--t); font-size:17px; }
+.tela svg { color:var(--acc); }
+body.trascina .tela { border-color:var(--acc); background:var(--acc2); }
+.zona { display:none; }
+#anteprima { margin-top:12px; }
+.mini { background:var(--c2); color:var(--t2); border-radius:12px; }
+.mini.video { color:var(--acc); font-size:20px; }
+.mini.piu { background:var(--acc2); color:var(--acc); }
+.riga-info { display:flex; align-items:center; margin-top:12px; font-size:14px; color:var(--t2); }
+.link { margin-left:auto; background:none; border:none; color:var(--ko); font:inherit; cursor:pointer; padding:0; }
+#avviso { color:var(--ko); font-size:13px; margin-top:8px; }
+.nota { color:var(--t2); font-size:13px; margin:14px 2px 0; }
+.bottone { display:block; width:100%; border:none; border-radius:99px; padding:17px; font:700 17px -apple-system, system-ui, sans-serif;
+           background:var(--acc); color:var(--su-acc); cursor:pointer; text-align:center; box-shadow:0 8px 28px -10px var(--ombra); }
+.bottone.secondario { background:var(--acc2); color:var(--acc); box-shadow:none; }
+.riga { display:flex; gap:10px; margin-top:16px; } .riga .bottone { flex:1; }
+.pannello { background:var(--c1); border:1px solid var(--bordo); border-radius:20px; padding:22px 20px; margin-bottom:18px; }
+#fase { font-size:18px; font-weight:600; }
+.scelte { display:flex; flex-direction:column; gap:10px; margin-top:18px; }
+.link-annulla { background:none; border:none; color:var(--t2); font:inherit; padding:8px; cursor:pointer; }
+#testoDomanda { color:var(--t2); }
+.titolo-domanda { font-size:19px; font-weight:700; color:var(--t); margin-bottom:8px; }
+progress { margin:16px 0 10px; height:6px; } progress::-webkit-progress-bar { background:var(--acc2); } progress::-webkit-progress-value { background:var(--acc); }
+#dettaglio { color:var(--t2); font-size:14px; }
+#testoEsito .ok, #testoEsito .ko { font-size:24px; font-weight:700; }
+.ok { color:var(--ok); } .ko { color:var(--ko); }
+#testoEsito pre { color:var(--t2); margin-top:8px !important; }
+#statoNome { font-size:13px; color:var(--t2); margin-top:8px; min-height:19px; }
+#statoNome.esiste { color:var(--acc); font-weight:600; } #statoNome.ko { color:var(--ko); }
+#cartaUltimi { margin-top:30px; }
+#ultimi div { padding:12px 0; font-size:14px; color:var(--t2); border-top:1px solid var(--bordo); display:flex; gap:8px; cursor:pointer; }
+#ultimi div span:last-child { margin-left:auto; color:var(--acc); white-space:nowrap; }
+</style>
+</head>
+<body>
+<div class="testa"><div class="logo"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 8"/></svg></div><div><h1>Archivio foto</h1><p class="sotto">Dal telefono al NAS</p></div></div>
+
+<div id="modulo">
+  <div class="blocco">
+    <div class="etichetta">Cartella</div>
+    <input type="text" id="nome" placeholder="Nome della cartella" autocomplete="off" autocapitalize="sentences" enterkeyhint="done">
+    <div id="statoNome"></div>
+  </div>
+  <div class="blocco">
+    <div class="etichetta">Foto e video</div>
+    <label class="tela" for="foto" id="scegli"><svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 8"/></svg><b>Scegli foto e video</b><span>dal rullino, oppure trascinali qui</span></label>
+    <input type="file" id="foto" accept="image/*,video/*" multiple class="invisibile">
+    <div class="zona" id="zona"></div>
+    <div id="anteprima" class="nascosto"></div>
+    <div class="riga-info"><span id="scelte">Nessun file scelto.</span><button class="link nascosto" id="svuota">Svuota</button></div>
+    <div id="avviso" class="nascosto"></div>
+  </div>
+  <button class="bottone" id="archivia">Archivia</button>
+  <p class="nota">Nel selettore: … → Formato Attuale, Posizione attiva. Foto in JPEG, video in MP4.</p>
+</div>
+
+<div class="pannello nascosto" id="domanda">
+  <pre id="testoDomanda"></pre>
+  <div class="scelte">
+    <button class="bottone" id="inCoda">Aggiungi a quello esistente</button>
+    <button class="bottone secondario" id="nuovoArchivio">Crea un nuovo archivio</button>
+    <button class="link-annulla" id="annulla">Annulla</button>
+  </div>
+</div>
+<div class="pannello nascosto" id="avanzamento">
+  <pre id="fase"></pre>
+  <progress id="barra" max="1" value="0"></progress>
+  <div id="dettaglio"></div>
+  <button class="bottone nascosto" id="riprova" style="margin-top:16px">Riprova</button>
+</div>
+<div class="pannello nascosto" id="esito">
+  <pre id="testoEsito"></pre>
+  <button class="bottone secondario" id="nuovo" style="margin-top:18px">Nuovo archivio</button>
+</div>
+<div id="cartaUltimi" class="nascosto">
+  <div class="etichetta">Ultimi archivi</div>
+  <div id="ultimi"></div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const PEZZO = 8 * 1024 * 1024;   // i file partono a pezzi da 8 MB: se la linea cade si riprende da li'
+const INSIEME = 3;               // file inviati in parallelo
+let foto = [], invio = null, attivo = false, finiti = new Set(), inviati = [];
+
+function mostra(...ids) {
+  for (const id of ["modulo", "domanda", "avanzamento", "esito"]) $(id).classList.toggle("nascosto", !ids.includes(id));
+}
+function mb(b) { return (b / 1048576).toLocaleString("it-IT", { maximumFractionDigits: 1 }) + " MB"; }
+function tre(n) { return String(n).padStart(3, "0"); }
+const pausa = ms => new Promise(r => setTimeout(r, ms));
+async function api(url, opz = {}) {
+  const r = await fetch(url, opz);
+  let d; try { d = await r.json(); } catch { d = { ok: false, errore: "Risposta non valida dal NAS (" + r.status + ")" }; }
+  if (!d.ok) throw new Error(d.errore || "Errore");
+  return d;
+}
+function aggiorna() {
+  const tot = foto.reduce((a, f) => a + f.size, 0);
+  $("svuota").textContent = inAttesa && !foto.length ? "Annulla" : "Svuota";
+  $("svuota").classList.toggle("nascosto", !foto.length && !inAttesa);
+  if (inAttesa && !foto.length) return;
+  $("scelte").textContent = foto.length ? `${foto.length} file scelti (${mb(tot)})` : "Nessun file scelto.";
+  anteprima();
+}
+// miniature delle prime foto scelte (le altre come "+N")
+let urlAnteprime = [];
+function anteprima() {
+  const box = $("anteprima");
+  if (!box) return;
+  urlAnteprime.forEach(u => URL.revokeObjectURL(u)); urlAnteprime = [];
+  box.innerHTML = "";
+  const MAX = 11;
+  foto.slice(0, MAX).forEach(f => {
+    const d = document.createElement("div");
+    d.className = "mini";
+    if (f.type.startsWith("image/") || /\.(heic|heif|jpe?g|png|webp|avif|gif)$/i.test(f.name)) {
+      const u = URL.createObjectURL(f); urlAnteprime.push(u);
+      const img = document.createElement("img");
+      img.src = u; img.loading = "lazy"; img.decoding = "async";
+      img.onerror = () => { img.remove(); d.classList.add("vuota"); d.textContent = "foto"; };
+      d.append(img);
+    } else {
+      d.classList.add("video"); d.textContent = "▶";
+    }
+    box.append(d);
+  });
+  if (foto.length > MAX) {
+    const d = document.createElement("div");
+    d.className = "mini piu"; d.textContent = `+${foto.length - MAX}`;
+    box.append(d);
+  }
+  box.classList.toggle("nascosto", !foto.length);
+}
+// aggiunge file alla selezione, senza doppioni e senza i file di sistema
+function aggiungi(lista) {
+  const gia = new Set(foto.map(f => `${f.name}|${f.size}`));
+  let vuoti = 0;
+  for (const f of lista) {
+    if (/^\./.test(f.name) || /^(thumbs\.db|desktop\.ini)$/i.test(f.name)) continue;
+    if (f.size < 512) { vuoti++; continue; }  // iOS a volte consegna file vuoti (foto non scaricate da iCloud)
+    const k = `${f.name}|${f.size}`;
+    if (!gia.has(k)) { gia.add(k); foto.push(f); }
+  }
+  fineAttesa();
+  $("avviso").textContent = vuoti ? `${vuoti} file arrivati vuoti dall'iPhone (di solito foto non ancora scaricate da iCloud): esclusi. Riprova a sceglierli tra poco.` : "";
+  $("avviso").classList.toggle("nascosto", !vuoti);
+}
+// mentre iOS prepara i file dopo la spunta, la pagina lo dice (con molte foto puo' volerci qualche minuto).
+// Se il selettore viene chiuso senza scegliere, "Annulla" o 5 minuti di attesa tolgono il messaggio.
+let inAttesa = false, timerAttesa = null;
+function fineAttesa() { inAttesa = false; clearTimeout(timerAttesa); aggiorna(); }
+$("scegli").addEventListener("click", () => {
+  inAttesa = true;
+  clearTimeout(timerAttesa); timerAttesa = setTimeout(fineAttesa, 5 * 60 * 1000);
+  if (!foto.length) $("scelte").textContent = "Dopo la spunta l'iPhone prepara i file: con molte foto può volerci qualche minuto, non toccare nulla…";
+  aggiorna();
+});
+function leggiScelta() {
+  const scelti = [...($("foto").files || [])];
+  if (scelti.length) { aggiungi(scelti); $("foto").value = ""; }
+}
+$("foto").addEventListener("cancel", fineAttesa);
+$("svuota").onclick = () => { foto = []; $("foto").value = ""; fineAttesa(); };
+
+// trascinamento (drag & drop): file singoli o cartelle intere, anche con sottocartelle
+async function leggiVoce(voce, out) {
+  if (voce.isFile) {
+    out.push(await new Promise((ok, ko) => voce.file(ok, ko)));
+  } else if (voce.isDirectory) {
+    const lettore = voce.createReader();
+    while (true) {
+      const blocco = await new Promise((ok, ko) => lettore.readEntries(ok, ko));
+      if (!blocco.length) break;
+      for (const v of blocco) await leggiVoce(v, out);
+    }
+  }
+}
+let profondita = 0;
+document.addEventListener("dragenter", e => { e.preventDefault(); if (++profondita === 1) document.body.classList.add("trascina"); });
+document.addEventListener("dragleave", e => { if (--profondita <= 0) { profondita = 0; document.body.classList.remove("trascina"); } });
+document.addEventListener("dragover", e => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = "copy"; });
+document.addEventListener("drop", async e => {
+  e.preventDefault();
+  profondita = 0; document.body.classList.remove("trascina");
+  if (attivo || $("modulo").classList.contains("nascosto")) return;  // durante un invio non si aggiunge nulla
+  const dt = e.dataTransfer;
+  if (!dt) return;
+  const voci = [...(dt.items || [])].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  if (voci.length) {
+    $("scelte").textContent = "Lettura dei file trascinati…";
+    const out = [];
+    try { for (const v of voci) await leggiVoce(v, out); } catch {}
+    aggiungi(out.length ? out : [...dt.files]);
+  } else {
+    aggiungi([...dt.files]);
+  }
+});
+$("foto").addEventListener("change", leggiScelta);
+$("foto").addEventListener("input", leggiScelta);
+window.addEventListener("focus", () => setTimeout(leggiScelta, 300));  // ritorno dal selettore delle foto
+$("nome").addEventListener("keydown", e => { if (e.key === "Enter") e.target.blur(); });
+
+// mentre scrivi il nome: la pagina dice subito se la cartella esiste gia'
+let timerNome = null;
+$("nome").addEventListener("input", () => { clearTimeout(timerNome); timerNome = setTimeout(controllaNome, 400); });
+async function controllaNome() {
+  const nome = $("nome").value.trim(), box = $("statoNome");
+  box.className = "";
+  if (!nome) { box.textContent = ""; return; }
+  try {
+    const c = await api("/api/controlla?nome=" + encodeURIComponent(nome));
+    if ($("nome").value.trim() !== nome) return;
+    const altroNome = c.nome !== nome ? ` come «${c.nome}»` : "";
+    if (c.esiste && c.quanti) {
+      box.className = "esiste";
+      box.textContent = `Esiste già${altroNome} · ${c.quanti} file` + (c.ultima ? `, ultimo ${c.nome}_${tre(c.ultima)}` : "");
+    } else {
+      box.textContent = c.esiste ? `Esiste già${altroNome}, vuota` : "Nuova cartella";
+    }
+  } catch (e) {
+    if ($("nome").value.trim() !== nome) return;
+    box.className = "ko"; box.textContent = e.message;
+  }
+}
+
+// cartella gia' esistente: aggiungere a quella, crearne una nuova con nome libero, o annullare
+function chiedi(c, quanti) {
+  return new Promise(ok => {
+    const box = $("testoDomanda"); box.innerHTML = "";
+    const t = document.createElement("div"); t.className = "titolo-domanda";
+    t.textContent = `«${c.nome}» esiste già`;
+    const d = document.createElement("div");
+    d.textContent = `Contiene file fino a ${c.nome}_${tre(c.ultima)}.\n\n` +
+      `Aggiungi: i ${quanti} file nuovi continuano da ${c.nome}_${tre(c.ultima + 1)} (quelli già presenti vengono saltati).\n` +
+      `Nuovo archivio: cartella separata «${c.proposta}».`;
+    box.append(t, d);
+    $("nuovoArchivio").textContent = `Crea un nuovo archivio «${c.proposta}»`;
+    mostra("domanda");
+    $("annulla").onclick = () => { mostra("modulo"); ok(null); };
+    $("inCoda").onclick = () => ok("coda");
+    $("nuovoArchivio").onclick = () => ok("nuova");
+  });
+}
+
+$("archivia").onclick = async () => {
+  leggiScelta();
+  const nome = $("nome").value.trim();
+  if (!nome) { alert("Scrivi il nome della cartella."); $("nome").focus(); return; }
+  if (!foto.length) { alert("Scegli almeno una foto o un video."); return; }
+  try {
+    const c = await api("/api/controlla?nome=" + encodeURIComponent(nome));
+    let modo = "nuova", cartella = c.nome;
+    if (c.esiste && c.ultima > 0) {
+      const scelta = await chiedi(c, foto.length);
+      if (!scelta) return;
+      modo = scelta;
+      if (scelta === "nuova") cartella = c.proposta;
+    }
+    const s = await api("/api/sessione", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nome: cartella, modo, totale: foto.length }) });
+    invio = s.id; finiti = new Set(); inviati = foto.map(() => 0);
+    try { localStorage.setItem("archivioFotoInvio", invio); } catch {}
+    carica();
+  } catch (e) { alert(e.message); mostra("modulo"); }
+};
+
+// schermo sempre acceso durante l'invio (se l'iPhone si blocca, iOS sospende la pagina)
+let bloccoSchermo = null;
+async function schermoAcceso(si) {
+  try {
+    if (si && !bloccoSchermo && navigator.wakeLock && !document.hidden) {
+      bloccoSchermo = await navigator.wakeLock.request("screen");
+      bloccoSchermo.addEventListener("release", () => { bloccoSchermo = null; });
+    } else if (!si && bloccoSchermo) { await bloccoSchermo.release(); bloccoSchermo = null; }
+  } catch {}
+}
+function quandoVisibile() {
+  if (!document.hidden) return Promise.resolve();
+  return new Promise(ok => document.addEventListener("visibilitychange", function f() {
+    if (!document.hidden) { document.removeEventListener("visibilitychange", f); ok(); }
+  }));
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && attivo) schermoAcceso(true); });
+
+class Definitivo extends Error {}  // errore che non si risolve riprovando (es. spazio finito)
+
+async function posizione(i) {
+  const d = await api(`/api/foto/${invio}/${i}`);
+  return d;
+}
+// un file, a pezzi: dopo un calo di linea chiede al NAS dove era arrivato e riparte da li'
+async function inviaFile(i) {
+  const f = foto[i];
+  let da = 0, errori = 0, chiesto = false;
+  while (true) {
+    try {
+      if (!chiesto) {
+        const p = await posizione(i);
+        chiesto = true;
+        if (p.completo) { inviati[i] = f.size; return; }
+        da = p.ricevuti; inviati[i] = da;
+      }
+      const fine = Math.min(da + PEZZO, f.size);
+      const r = await fetch(`/api/foto/${invio}/${i}?da=${da}&totale=${f.size}`, { method: "PUT", body: f.slice(da, fine),
+        headers: { "Content-Type": "application/octet-stream",
+                   "X-Nome-File": encodeURIComponent(f.name), "X-Ultima-Modifica": String(f.lastModified || 0) } });
+      let d; try { d = await r.json(); } catch { d = { ok: false, errore: "Risposta non valida dal NAS (" + r.status + ")" }; }
+      if (r.status === 409 && typeof d.ricevuti === "number") {  // posizione diversa o pezzo precedente ancora in arrivo
+        da = d.ricevuti; inviati[i] = da;
+        if (d.errore === "occupato") await pausa(3000);
+        continue;
+      }
+      if ([404, 413, 507].includes(r.status)) throw new Definitivo(d.errore || "Errore");
+      if (!d.ok) throw new Error(d.errore || "Errore");
+      da = d.ricevuti; inviati[i] = da; errori = 0;
+      if (d.completo) return;
+    } catch (e) {
+      if (e instanceof Definitivo) throw e;
+      await quandoVisibile();               // pagina sospesa da iOS: si riprende al ritorno
+      if (++errori > 15) throw e;
+      $("dettaglio").textContent = `Linea persa, riprovo (${errori}/15)…`;
+      await pausa(Math.min(30, 2 * errori) * 1000);
+      chiesto = false;
+    }
+  }
+}
+
+async function carica() {
+  mostra("avanzamento"); $("riprova").classList.add("nascosto");
+  attivo = true; schermoAcceso(true);
+  const tot = foto.reduce((a, f) => a + f.size, 0);
+  const inizio = Date.now(), partenza = inviati.reduce((a, b) => a + b, 0);
+  const daFare = foto.map((_, i) => i).filter(i => !finiti.has(i));
+  let fermo = null;
+  const mostraAvanzamento = () => {
+    const fatti = inviati.reduce((a, b) => a + b, 0);
+    $("fase").textContent = `Invio: ${finiti.size} di ${foto.length} file`;
+    $("barra").max = tot || 1; $("barra").value = fatti;
+    const sec = (Date.now() - inizio) / 1000, vel = (fatti - partenza) / Math.max(sec, 1);
+    let resta = "";
+    if (sec > 8 && vel > 0) {
+      const min = Math.ceil((tot - fatti) / vel / 60);
+      resta = min <= 1 ? " · manca circa un minuto" : ` · mancano circa ${min} minuti`;
+    }
+    if (!/^Linea persa/.test($("dettaglio").textContent) || fatti > ultimoFatti) $("dettaglio").textContent = `${mb(fatti)} di ${mb(tot)}${resta} · tieni la pagina aperta`;
+    ultimoFatti = fatti;
+  };
+  let ultimoFatti = 0;
+  const orologio = setInterval(mostraAvanzamento, 700);
+  mostraAvanzamento();
+  async function lavoratore() {
+    while (daFare.length && !fermo) {
+      const i = daFare.shift();
+      try { await inviaFile(i); finiti.add(i); }
+      catch (e) { fermo = fermo || e; daFare.unshift(i); }
+    }
+  }
+  await Promise.all(Array.from({ length: INSIEME }, lavoratore));
+  clearInterval(orologio);
+  try {
+    if (fermo) throw fermo;
+    mostraAvanzamento();
+    await api(`/api/archivia/${invio}`, { method: "POST" });
+    attivo = false; schermoAcceso(false);
+    segui(invio);
+  } catch (e) {
+    attivo = false; schermoAcceso(false);
+    $("fase").textContent = `Invio fermo: arrivati ${finiti.size} file su ${foto.length}.`;
+    $("dettaglio").textContent = e.message;
+    $("riprova").classList.remove("nascosto");
+  }
+}
+$("riprova").onclick = carica;
+window.addEventListener("beforeunload", e => { if (attivo) { e.preventDefault(); e.returnValue = ""; } });
+
+async function segui(id) {
+  mostra("avanzamento");
+  $("dettaglio").textContent = "Puoi anche chiudere: il NAS finisce da solo e ti scrive su Telegram.";
+  let errori = 0;
+  while (true) {
+    let s;
+    try { s = await api("/api/stato/" + id); errori = 0; }
+    catch (e) {
+      if (/non trovato/i.test(e.message) || ++errori > 30) {
+        $("fase").textContent = e.message; try { localStorage.removeItem("archivioFotoInvio"); } catch {}
+        $("riprova").classList.add("nascosto");
+        return;
+      }
+      await quandoVisibile(); await pausa(3000); continue;  // linea assente un momento: si continua a seguire
+    }
+    if (s.stato === "fatto" || s.stato === "errore") { esito(s); return; }
+    if (s.stato === "caricamento") {  // pagina chiusa durante l'invio: le foto vanno riscelte
+      try { localStorage.removeItem("archivioFotoInvio"); } catch {}
+      mostra("modulo"); return;
+    }
+    $("fase").textContent = s.stato === "in coda" ? "In attesa del NAS…" : `Conversione ${Math.min(s.fatte + 1, s.totale)} di ${s.totale}…` + (s.dettaglio ? `\n${s.dettaglio}` : "");
+    $("barra").max = s.totale; $("barra").value = s.fatte;
+    await pausa(1000);
+  }
+}
+
+function esito(s) {
+  try { localStorage.removeItem("archivioFotoInvio"); } catch {}
+  const ok = s.stato === "fatto" && !s.errori.length;
+  $("testoEsito").innerHTML = "";
+  const t = document.createElement("div");
+  t.className = ok ? "ok" : "ko";
+  t.style.fontWeight = "600";
+  t.textContent = ok ? "✓ Archiviate" : (s.stato === "fatto" ? "Archiviate con avvisi" : "Non completato");
+  const p = document.createElement("pre");
+  p.style.marginTop = "8px";
+  p.textContent = s.messaggio || "";
+  $("testoEsito").append(t, p);
+  mostra("esito");
+  ultimi();
+}
+$("nuovo").onclick = () => { foto = []; $("foto").value = ""; $("nome").value = ""; $("statoNome").textContent = ""; aggiorna(); mostra("modulo"); };
+
+// ultimi archivi: toccandone uno il nome si riempie (comodo per aggiungere altre foto)
+async function ultimi() {
+  try {
+    const d = await api("/api/ultimi");
+    $("ultimi").innerHTML = "";
+    for (const u of d.ultimi) {
+      const r = document.createElement("div");
+      const quando = new Date(u.creata * 1000).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+      const testo = document.createElement("span");
+      testo.textContent = `${quando} · ${u.nome} · ${u.nomi.length} file` + (u.errori.length || u.stato === "errore" ? " · ⚠️" : "");
+      const usa = document.createElement("span"); usa.textContent = "Usa ›";
+      r.append(testo, usa);
+      r.onclick = () => {
+        if (attivo || !$("avanzamento").classList.contains("nascosto") || !$("domanda").classList.contains("nascosto")) return;
+        if ($("modulo").classList.contains("nascosto")) { foto = []; aggiorna(); mostra("modulo"); }
+        $("nome").value = u.nome; controllaNome();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      };
+      $("ultimi").append(r);
+    }
+    $("cartaUltimi").classList.toggle("nascosto", !d.ultimi.length);
+  } catch {}
+}
+
+(function avvio() {
+  ultimi();
+  let id = null; try { id = localStorage.getItem("archivioFotoInvio"); } catch {}
+  if (id) segui(id);
+})();
+</script>
+</body>
+</html>
