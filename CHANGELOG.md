@@ -1,17 +1,16 @@
 # Changelog
 
-Tutte le versioni di Archivio foto. Numerazione `MAGGIORE.MINORE.CORREZIONE`:
-**maggiore** quando sul NAS va cambiato qualcosa a mano (compose, cartelle), **minore** per funzioni nuove,
-**correzione** per errori corretti. Ogni versione ha un tag `vX.Y.Z`, una Release su GitHub e
-un'immagine `ghcr.io/matteolik/archivio-foto:X.Y.Z` (l'ultima è anche `:latest`).
+Tutte le versioni di Archivio foto. Numerazione `1.MINORE.CORREZIONE`: si resta alla **1** finché l'app è questa;
+**minore** per funzioni nuove, **correzione** per errori corretti. Se un aggiornamento richiede un intervento
+a mano sul NAS (compose, cartelle) la versione ha una sezione **Da fare sul NAS**.
 
-## [2.2.0] – 2026-12-14
+## [1.5.0] – 2026-12-14
 
 ### Novità
 - Versioni numerate con changelog: ogni aggiornamento ha la sua Release su GitHub e la sua immagine.
 - La versione installata si vede in fondo alla pagina e nel log del container.
 
-## [2.1.0] – 2026-12-14
+## [1.4.0] – 2026-12-14
 
 ### Novità
 - Toccando una miniatura (✕) quel file esce dalla selezione.
@@ -21,7 +20,7 @@ un'immagine `ghcr.io/matteolik/archivio-foto:X.Y.Z` (l'ultima è anche `:latest`
 ### Manutenzione
 - Azioni di GitHub aggiornate (checkout v7, buildx v4, login v4, build-push v7).
 
-## [2.0.0] – 2026-12-14
+## [1.3.0] – 2026-12-14
 
 ### Da fare sul NAS
 - Nuovo compose: immagine `ghcr.io/matteolik/archivio-foto:latest` al posto di `python:3.12-slim`;
