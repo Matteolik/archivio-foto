@@ -7,7 +7,8 @@ converte qualunque foto (HEIC, RAW/DNG, PNG, WebP...) in JPEG (qualita' QUALITA_
 e orientamento (i JPEG sono copiati cosi' come sono), converte qualunque video in MP4 H.264 + AAC
 compatibile con tutto (HDR portato a colori normali), e rinomina <nome>_001.jpg, <nome>_002.mp4...
 Se la cartella esiste gia' la pagina chiede se aggiungere a quella, creare un nuovo archivio
-«<nome> (2)» o annullare. I file gia' archiviati in quella cartella vengono riconosciuti e saltati.
+«<nome> (2)» o annullare. I file gia' archiviati in quella cartella vengono riconosciuti e saltati
+(per gli archivi di prima: solo le foto che erano gia' JPEG).
 
 I file arrivano a pezzi (ripresa dopo un calo di linea) e lo stato di ogni invio e' salvato
 su disco: dopo un riavvio del container la conversione riprende da dove si era fermata.
@@ -486,6 +487,30 @@ def prepara_cartella(s):
     return nome
 
 
+def impara_esistenti(s, cartella, nome, indice):
+    """Archivi di prima delle impronte: i JPEG gia' presenti vengono registrati una volta sola,
+    cosi' le stesse foto rimandate vengono riconosciute (i JPEG sono copie identiche dell'originale;
+    HEIC convertiti e video no, perche' l'originale non c'e' piu')."""
+    conosciuti = set(indice.values())
+    nuovi = [x for x in os.listdir(cartella) if not x.startswith(".") and x not in conosciuti
+             and x.lower().endswith((".jpg", ".jpeg"))]
+    if not nuovi:
+        return
+    for i, x in enumerate(nuovi):
+        s["dettaglio"] = f"controllo dei file già presenti: {i + 1} di {len(nuovi)}"
+        try:
+            indice.setdefault(impronta(os.path.join(cartella, x)), x)
+        except OSError:
+            pass
+    s["dettaglio"] = ""
+    try:
+        os.makedirs(IMPRONTE, exist_ok=True)
+        scrivi_json(file_impronte(nome), {"nome": nome, "impronte": indice})
+    except OSError as e:
+        log("impronte non salvate", e)
+    log(f"«{nome}»: registrate le impronte di {len(nuovi)} file già presenti")
+
+
 def esegui(s):
     s["stato"] = "conversione"
     file = [dict(s["ricevute"][k], n=k) for k in sorted(s["ricevute"]) if not s["ricevute"][k].get("fatto")]
@@ -518,6 +543,7 @@ def esegui(s):
     prop = proprietario_di(FOTO)
     gia = ultima_foto(nome)[0]
     indice = leggi_json(file_impronte(nome), {}).get("impronte", {})
+    impara_esistenti(s, cartella, nome, indice)
     salva(s)
 
     numero = gia
