@@ -1,12 +1,14 @@
 # Pubblica Archivio foto. Parte:
-# - a ogni tag di versione vX.Y.Z: immagine :X.Y.Z (e :latest se e' l'ultima versione) + Release con le note di CHANGELOG.md;
-# - ogni lunedi': ricostruisce l'ultima versione con gli aggiornamenti di sicurezza di Python e Debian (:latest).
+# - a ogni modifica di main: la versione e' la prima "## [X.Y.Z]" di CHANGELOG.md; se e' nuova crea
+#   l'immagine :X.Y.Z + :latest, il tag vX.Y.Z e la Release con le note del changelog
+#   (se la versione esiste gia' si ferma: ogni modifica pubblicata deve avere una versione nuova);
+# - ogni lunedi': ricostruisce l'ultima versione con gli aggiornamenti di sicurezza di Python e Debian.
 # Sul NAS Diun vede la nuova :latest e il bot la installa da solo (AUTO).
 name: Immagine
 
 on:
   push:
-    tags: ["v*.*.*"]
+    branches: [main]
   schedule:
     - cron: "17 2 * * 1"
   workflow_dispatch:
@@ -26,17 +28,23 @@ jobs:
       - name: Versione
         id: v
         run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="$(git describe --tags --abbrev=0)"; git checkout -q "$TAG"; fi
-          ULTIMO="$(git tag -l 'v*.*.*' --sort=-v:refname | head -1)"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "versione=${TAG#v}" >> "$GITHUB_OUTPUT"
-          if [ "$TAG" = "$ULTIMO" ]; then echo "ultima=true" >> "$GITHUB_OUTPUT"; else echo "ultima=false" >> "$GITHUB_OUTPUT"; fi
-          echo "Versione ${TAG#v} (ultima: $([ "$TAG" = "$ULTIMO" ] && echo si || echo no))"
+          V="$(grep -m1 -oP '^## \[\K[0-9]+\.[0-9]+\.[0-9]+(?=\])' CHANGELOG.md)"
+          [ -n "$V" ] || { echo "Nessuna versione in CHANGELOG.md"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
+            if [ "${{ github.event_name }}" = "push" ]; then
+              echo "::error::La versione $V esiste gia': aggiungere una versione nuova in CHANGELOG.md"; exit 1
+            fi
+            git checkout -q "v$V"   # ricostruzione settimanale: il codice della versione pubblicata
+            echo "nuova=false" >> "$GITHUB_OUTPUT"
+          else
+            [ "${{ github.event_name }}" = "push" ] || { echo "::error::Versione $V non ancora pubblicata"; exit 1; }
+            echo "nuova=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "versione=$V" >> "$GITHUB_OUTPUT"
+          echo "Versione $V"
 
-      - name: Controllo del codice e del changelog
-        run: |
-          python3 -m py_compile app/app.py
-          grep -q "^## \[${{ steps.v.outputs.versione }}\]" CHANGELOG.md || { echo "Manca la versione ${{ steps.v.outputs.versione }} in CHANGELOG.md"; exit 1; }
+      - name: Controllo del codice
+        run: python3 -m py_compile app/app.py
 
       - uses: docker/setup-buildx-action@v4
 
@@ -57,8 +65,8 @@ jobs:
           docker run -d --name prova -p 8077:8080 -v /tmp/foto:/foto archivio-foto:prova
           for i in $(seq 1 30); do
             if curl -fs http://127.0.0.1:8077/salute; then
-              echo; curl -fs http://127.0.0.1:8077/ | grep -q "Archivio foto ${{ steps.v.outputs.versione }}" && echo "avvio ok"
-              docker rm -f prova; exit 0
+              echo; curl -fs http://127.0.0.1:8077/ | grep -q "Archivio foto ${{ steps.v.outputs.versione }}" || { echo "versione sbagliata nella pagina"; exit 1; }
+              echo "avvio ok"; docker rm -f prova; exit 0
             fi
             sleep 2
           done
@@ -81,17 +89,15 @@ jobs:
           build-args: VERSIONE=${{ steps.v.outputs.versione }}
           tags: |
             ghcr.io/matteolik/archivio-foto:${{ steps.v.outputs.versione }}
-            ${{ steps.v.outputs.ultima == 'true' && 'ghcr.io/matteolik/archivio-foto:latest' || '' }}
+            ghcr.io/matteolik/archivio-foto:latest
           cache-from: type=gha
 
-      - name: Release su GitHub
-        if: github.ref_type == 'tag'
+      - name: Tag e Release su GitHub
+        if: steps.v.outputs.nuova == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           V="${{ steps.v.outputs.versione }}"
           awk -v v="$V" '/^## \[/{ if (dentro) exit; if (index($0, "[" v "]")) { dentro=1; next } } dentro' CHANGELOG.md > note.md
           printf '\n---\nImmagine: `ghcr.io/matteolik/archivio-foto:%s`\n' "$V" >> note.md
-          gh release view "v$V" >/dev/null 2>&1 \
-            && gh release edit "v$V" --notes-file note.md \
-            || gh release create "v$V" --title "Archivio foto $V" --notes-file note.md $([ "${{ steps.v.outputs.ultima }}" = "true" ] && echo --latest || echo --latest=false)
+          gh release create "v$V" --target "$GITHUB_SHA" --title "Archivio foto $V" --notes-file note.md --latest

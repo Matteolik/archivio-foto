@@ -3,6 +3,8 @@
 Tutte le versioni di Archivio foto. Numerazione `1.MINORE.CORREZIONE`: si resta alla **1** finché l'app è questa;
 **minore** per funzioni nuove, **correzione** per errori corretti. Se un aggiornamento richiede un intervento
 a mano sul NAS (compose, cartelle) la versione ha una sezione **Da fare sul NAS**.
+A ogni pubblicazione GitHub Actions legge la prima versione qui sotto e crea tag `vX.Y.Z`, Release e immagine
+`ghcr.io/matteolik/archivio-foto:X.Y.Z` (e `:latest`). Le Release esistono dalla 1.5.0; le precedenti sono solo qui.
 
 ## [1.5.0] – 2026-12-14
 
