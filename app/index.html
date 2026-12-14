@@ -75,6 +75,7 @@ progress { margin:16px 0 10px; height:6px; } progress::-webkit-progress-bar { ba
 #statoNome { font-size:13px; color:var(--t2); margin-top:8px; min-height:19px; }
 #statoNome.esiste { color:var(--acc); font-weight:600; } #statoNome.ko { color:var(--ko); }
 #cartaUltimi { margin-top:30px; }
+.versione { text-align:center; color:var(--t3); font-size:12px; margin-top:34px; }
 #ultimi div { padding:12px 0; font-size:14px; color:var(--t2); border-top:1px solid var(--bordo); display:flex; gap:8px; cursor:pointer; }
 #ultimi div span:last-child { margin-left:auto; color:var(--acc); white-space:nowrap; }
 </style>
@@ -123,6 +124,7 @@ progress { margin:16px 0 10px; height:6px; } progress::-webkit-progress-bar { ba
   <div class="etichetta">Ultimi archivi</div>
   <div id="ultimi"></div>
 </div>
+<p class="versione">Archivio foto {{VERSIONE}}</p>
 <script>
 const $ = id => document.getElementById(id);
 const PEZZO = 8 * 1024 * 1024;   // i file partono a pezzi da 8 MB: se la linea cade si riprende da li'

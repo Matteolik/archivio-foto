@@ -56,6 +56,7 @@ VIDEO_MAX_LATO = int(os.environ.get("VIDEO_MAX_LATO", "1920"))  # lato lungo mas
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 QUI = os.path.dirname(os.path.abspath(__file__))
+VERSIONE = os.environ.get("VERSIONE", "sviluppo")
 IMPRONTE = os.path.join(ARRIVO, "impronte")   # per cartella: impronta dell'originale -> file archiviato
 FILE_ULTIMI = os.path.join(ARRIVO, "ultimi.json")
 PEZZO_MAX = 64 * 1024 ** 2                    # un pezzo di file per richiesta (la pagina ne manda 8 MB)
@@ -704,7 +705,8 @@ class Gestore(BaseHTTPRequestHandler):
         p = u.path
         if p in ("/", "/index.html"):
             with open(os.path.join(QUI, "index.html"), "rb") as f:
-                return self.rispondi(200, f.read(), "text/html; charset=utf-8")
+                pagina = f.read().replace(b"{{VERSIONE}}", VERSIONE.encode())
+            return self.rispondi(200, pagina, "text/html; charset=utf-8")
         if p in ("/icona.png", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
             return self.rispondi(200, ICONA, "image/png")
         if p == "/manifest.json":
@@ -878,7 +880,7 @@ def main():
     threading.Thread(target=pulizia, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORTA), Gestore)
     srv.daemon_threads = True
-    log(f"Archivio foto in ascolto sulla porta {PORTA}; foto in {FOTO}; Telegram "
+    log(f"Archivio foto {VERSIONE} in ascolto sulla porta {PORTA}; foto in {FOTO}; Telegram "
         + ("attivo" if TOKEN and CHAT_ID and "INCOLLA" not in TOKEN else "spento"))
     srv.serve_forever()
 

@@ -1,17 +1,18 @@
-# Costruisce l'immagine e la pubblica su ghcr.io/matteolik/archivio-foto:latest.
-# Parte a ogni modifica del repository e ogni lunedi' (aggiornamenti di sicurezza di Python e Debian).
-# Sul NAS Diun vede la nuova versione e il bot la installa da solo (AUTO).
+# Pubblica Archivio foto. Parte:
+# - a ogni tag di versione vX.Y.Z: immagine :X.Y.Z (e :latest se e' l'ultima versione) + Release con le note di CHANGELOG.md;
+# - ogni lunedi': ricostruisce l'ultima versione con gli aggiornamenti di sicurezza di Python e Debian (:latest).
+# Sul NAS Diun vede la nuova :latest e il bot la installa da solo (AUTO).
 name: Immagine
 
 on:
   push:
-    branches: [main]
+    tags: ["v*.*.*"]
   schedule:
     - cron: "17 2 * * 1"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 jobs:
@@ -19,9 +20,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - name: Controllo del codice
-        run: python3 -m py_compile app/app.py
+      - name: Versione
+        id: v
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; else TAG="$(git describe --tags --abbrev=0)"; git checkout -q "$TAG"; fi
+          ULTIMO="$(git tag -l 'v*.*.*' --sort=-v:refname | head -1)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "versione=${TAG#v}" >> "$GITHUB_OUTPUT"
+          if [ "$TAG" = "$ULTIMO" ]; then echo "ultima=true" >> "$GITHUB_OUTPUT"; else echo "ultima=false" >> "$GITHUB_OUTPUT"; fi
+          echo "Versione ${TAG#v} (ultima: $([ "$TAG" = "$ULTIMO" ] && echo si || echo no))"
+
+      - name: Controllo del codice e del changelog
+        run: |
+          python3 -m py_compile app/app.py
+          grep -q "^## \[${{ steps.v.outputs.versione }}\]" CHANGELOG.md || { echo "Manca la versione ${{ steps.v.outputs.versione }} in CHANGELOG.md"; exit 1; }
 
       - uses: docker/setup-buildx-action@v4
 
@@ -32,6 +47,7 @@ jobs:
           pull: true
           load: true
           tags: archivio-foto:prova
+          build-args: VERSIONE=${{ steps.v.outputs.versione }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -40,7 +56,10 @@ jobs:
           mkdir -p /tmp/foto && chmod 777 /tmp/foto
           docker run -d --name prova -p 8077:8080 -v /tmp/foto:/foto archivio-foto:prova
           for i in $(seq 1 30); do
-            if curl -fs http://127.0.0.1:8077/salute; then echo; echo "avvio ok"; docker rm -f prova; exit 0; fi
+            if curl -fs http://127.0.0.1:8077/salute; then
+              echo; curl -fs http://127.0.0.1:8077/ | grep -q "Archivio foto ${{ steps.v.outputs.versione }}" && echo "avvio ok"
+              docker rm -f prova; exit 0
+            fi
             sleep 2
           done
           docker logs prova
@@ -59,7 +78,20 @@ jobs:
           push: true
           platforms: linux/amd64
           provenance: false
+          build-args: VERSIONE=${{ steps.v.outputs.versione }}
           tags: |
-            ghcr.io/matteolik/archivio-foto:latest
-            ghcr.io/matteolik/archivio-foto:${{ github.sha }}
+            ghcr.io/matteolik/archivio-foto:${{ steps.v.outputs.versione }}
+            ${{ steps.v.outputs.ultima == 'true' && 'ghcr.io/matteolik/archivio-foto:latest' || '' }}
           cache-from: type=gha
+
+      - name: Release su GitHub
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${{ steps.v.outputs.versione }}"
+          awk -v v="$V" '/^## \[/{ if (dentro) exit; if (index($0, "[" v "]")) { dentro=1; next } } dentro' CHANGELOG.md > note.md
+          printf '\n---\nImmagine: `ghcr.io/matteolik/archivio-foto:%s`\n' "$V" >> note.md
+          gh release view "v$V" >/dev/null 2>&1 \
+            && gh release edit "v$V" --notes-file note.md \
+            || gh release create "v$V" --title "Archivio foto $V" --notes-file note.md $([ "${{ steps.v.outputs.ultima }}" = "true" ] && echo --latest || echo --latest=false)
