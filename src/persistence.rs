@@ -1,0 +1,463 @@
+//! SQLite persistence (sessions, history, fingerprints) and the one-time, idempotent import of
+//! the JSON files written by version 1.5.0.
+//!
+//! The JSON files are never deleted. Fingerprints and the recent list are also mirrored back to
+//! JSON so that a rollback to 1.5.0 keeps recognising duplicates.
+
+use crate::archive::naming::casefold;
+use crate::session::{LegacySession, Session};
+use anyhow::Context;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
+use sha1::{Digest, Sha1};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS sessions (
+    id       TEXT PRIMARY KEY,
+    state    TEXT NOT NULL,
+    created  REAL NOT NULL,
+    data     TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS history (
+    id       TEXT PRIMARY KEY,
+    finished REAL NOT NULL,
+    summary  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS history_finished ON history(finished DESC);
+CREATE TABLE IF NOT EXISTS archives (
+    key      TEXT PRIMARY KEY,
+    name     TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fingerprints (
+    archive   TEXT NOT NULL REFERENCES archives(key),
+    sha256    TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    PRIMARY KEY (archive, sha256)
+);
+CREATE TABLE IF NOT EXISTS imports (
+    source   TEXT PRIMARY KEY,
+    imported REAL NOT NULL
+);
+"#;
+
+#[derive(Clone)]
+pub struct Db {
+    conn: Arc<Mutex<Connection>>,
+    fingerprints_dir: PathBuf,
+    recent_json: PathBuf,
+}
+
+/// File name used by 1.5.0 for an archive's fingerprints: sha1(casefold(name)).json
+pub fn legacy_fingerprint_file(dir: &Path, name: &str) -> PathBuf {
+    let digest = Sha1::digest(casefold(name).as_bytes());
+    dir.join(format!("{}.json", hex::encode(digest)))
+}
+
+fn write_json_atomic(path: &Path, value: &Value) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(value).unwrap_or_default())?;
+    std::fs::rename(&tmp, path)
+}
+
+impl Db {
+    pub fn open(
+        path: &Path,
+        fingerprints_dir: PathBuf,
+        recent_json: PathBuf,
+    ) -> anyhow::Result<Self> {
+        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
+        )?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            fingerprints_dir,
+            recent_json,
+        })
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> anyhow::Result<T> {
+        let mut guard = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("database lock poisoned"))?;
+        Ok(f(&mut guard)?)
+    }
+
+    pub fn save_session(&self, s: &Session) -> anyhow::Result<()> {
+        let data = serde_json::to_string(s)?;
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO sessions(id, state, created, data) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET state = excluded.state, data = excluded.data",
+                params![s.id, s.state.as_str(), s.created, data],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Saves the session and records the fingerprint of a newly archived file atomically.
+    pub fn save_published(
+        &self,
+        s: &Session,
+        archive: &str,
+        sha256: &str,
+        file_name: &str,
+    ) -> anyhow::Result<()> {
+        let data = serde_json::to_string(s)?;
+        let key = casefold(archive);
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "INSERT INTO archives(key, name) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET name = excluded.name",
+                params![key, archive],
+            )?;
+            tx.execute(
+                "INSERT INTO fingerprints(archive, sha256, file_name) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(archive, sha256) DO UPDATE SET file_name = excluded.file_name",
+                params![key, sha256, file_name],
+            )?;
+            tx.execute(
+                "UPDATE sessions SET state = ?2, data = ?3 WHERE id = ?1",
+                params![s.id, s.state.as_str(), data],
+            )?;
+            tx.commit()
+        })?;
+        self.mirror_fingerprints(archive);
+        Ok(())
+    }
+
+    /// Adds fingerprints of files that were already in the folder (never replaces existing ones).
+    pub fn learn_fingerprints(
+        &self,
+        archive: &str,
+        items: &[(String, String)],
+    ) -> anyhow::Result<()> {
+        let key = casefold(archive);
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "INSERT INTO archives(key, name) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET name = excluded.name",
+                params![key, archive],
+            )?;
+            for (sha, file) in items {
+                tx.execute(
+                    "INSERT OR IGNORE INTO fingerprints(archive, sha256, file_name) VALUES (?1, ?2, ?3)",
+                    params![key, sha, file],
+                )?;
+            }
+            tx.commit()
+        })?;
+        self.mirror_fingerprints(archive);
+        Ok(())
+    }
+
+    /// sha256 -> archived file name, for one archive.
+    pub fn fingerprints(&self, archive: &str) -> anyhow::Result<HashMap<String, String>> {
+        let key = casefold(archive);
+        self.with(|c| {
+            let mut st =
+                c.prepare("SELECT sha256, file_name FROM fingerprints WHERE archive = ?1")?;
+            let rows = st.query_map(params![key], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Keeps `impronte/<sha1(casefold(name))>.json` up to date for a rollback to 1.5.0.
+    fn mirror_fingerprints(&self, archive: &str) {
+        let Ok(map) = self.fingerprints(archive) else {
+            return;
+        };
+        let value = serde_json::json!({ "nome": archive, "impronte": map });
+        let _ = std::fs::create_dir_all(&self.fingerprints_dir);
+        let path = legacy_fingerprint_file(&self.fingerprints_dir, archive);
+        if let Err(e) = write_json_atomic(&path, &value) {
+            tracing::warn!(error = %e, "could not mirror fingerprints to JSON");
+        }
+    }
+
+    pub fn add_history(&self, s: &Session) -> anyhow::Result<()> {
+        let summary = serde_json::to_string(&s.summary())?;
+        let data = serde_json::to_string(s)?;
+        let finished = s.finished.unwrap_or_else(crate::session::now_secs);
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "INSERT OR REPLACE INTO history(id, finished, summary) VALUES (?1, ?2, ?3)",
+                params![s.id, finished, summary],
+            )?;
+            tx.execute(
+                "UPDATE sessions SET state = ?2, data = ?3 WHERE id = ?1",
+                params![s.id, s.state.as_str(), data],
+            )?;
+            tx.commit()
+        })?;
+        if let Ok(list) = self.recent(10) {
+            let _ = write_json_atomic(&self.recent_json, &Value::Array(list));
+        }
+        Ok(())
+    }
+
+    /// Most recent finished archives, newest first.
+    pub fn recent(&self, limit: u32) -> anyhow::Result<Vec<Value>> {
+        let rows: Vec<String> = self.with(|c| {
+            let mut st =
+                c.prepare("SELECT summary FROM history ORDER BY finished DESC LIMIT ?1")?;
+            let rows = st.query_map(params![limit], |r| r.get::<_, String>(0))?;
+            rows.collect()
+        })?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| serde_json::from_str(r).ok())
+            .collect())
+    }
+
+    pub fn history_entry(&self, id: &str) -> anyhow::Result<Option<Value>> {
+        let row: Option<String> = self.with(|c| {
+            c.query_row(
+                "SELECT summary FROM history WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+        })?;
+        Ok(row.and_then(|r| serde_json::from_str(&r).ok()))
+    }
+
+    /// Sessions still uploading, queued or converting.
+    pub fn active_sessions(&self) -> anyhow::Result<Vec<Session>> {
+        let rows: Vec<String> = self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT data FROM sessions WHERE state IN ('caricamento', 'in coda', 'conversione') ORDER BY created",
+            )?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect()
+        })?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| serde_json::from_str(r).ok())
+            .collect())
+    }
+
+    pub fn session_exists(&self, id: &str) -> anyhow::Result<bool> {
+        self.with(|c| {
+            c.query_row("SELECT 1 FROM sessions WHERE id = ?1", params![id], |_| {
+                Ok(())
+            })
+            .optional()
+            .map(|r| r.is_some())
+        })
+    }
+
+    /// Abandoned upload: removed from the active list (history is kept).
+    pub fn delete_session(&self, id: &str) -> anyhow::Result<()> {
+        self.with(|c| {
+            c.execute("DELETE FROM sessions WHERE id = ?1", params![id])
+                .map(|_| ())
+        })
+    }
+
+    fn imported(&self, source: &str) -> anyhow::Result<bool> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT 1 FROM imports WHERE source = ?1",
+                params![source],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|r| r.is_some())
+        })
+    }
+
+    fn mark_imported(&self, source: &str) -> anyhow::Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT OR IGNORE INTO imports(source, imported) VALUES (?1, ?2)",
+                params![source, crate::session::now_secs()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Imports `ultimi.json`, `impronte/*.json` and `<id>/stato.json` from version 1.5.0.
+    /// Safe to run on every start: each source is imported once, nothing is deleted.
+    pub fn import_legacy(
+        &self,
+        upload_dir: &Path,
+        display_root: &str,
+    ) -> anyhow::Result<ImportReport> {
+        let mut report = ImportReport::default();
+
+        // Fingerprints: always merged (INSERT OR IGNORE), files written by 1.5.0 after a rollback included.
+        if let Ok(entries) = std::fs::read_dir(&self.fingerprints_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+                    continue;
+                };
+                let (Some(name), Some(map)) = (
+                    v.get("nome").and_then(Value::as_str),
+                    v.get("impronte").and_then(Value::as_object),
+                ) else {
+                    continue;
+                };
+                let items: Vec<(String, String)> = map
+                    .iter()
+                    .filter_map(|(k, f)| f.as_str().map(|f| (k.clone(), f.to_string())))
+                    .collect();
+                let key = casefold(name);
+                let before = self.fingerprints(name).map(|m| m.len()).unwrap_or(0);
+                self.with(|c| {
+                    let tx = c.transaction()?;
+                    tx.execute(
+                        "INSERT INTO archives(key, name) VALUES (?1, ?2) ON CONFLICT(key) DO NOTHING",
+                        params![key, name],
+                    )?;
+                    for (sha, file) in &items {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO fingerprints(archive, sha256, file_name) VALUES (?1, ?2, ?3)",
+                            params![key, sha, file],
+                        )?;
+                    }
+                    tx.commit()
+                })?;
+                let after = self.fingerprints(name).map(|m| m.len()).unwrap_or(0);
+                report.fingerprints += after.saturating_sub(before);
+            }
+        }
+
+        // Recent archives.
+        if let Ok(bytes) = std::fs::read(upload_dir.join("ultimi.json")) {
+            if let Ok(Value::Array(list)) = serde_json::from_slice::<Value>(&bytes) {
+                for item in list {
+                    let Some(id) = item.get("id").and_then(Value::as_str).map(str::to_string)
+                    else {
+                        continue;
+                    };
+                    let finished = item.get("creata").and_then(Value::as_f64).unwrap_or(0.0);
+                    let summary = serde_json::to_string(&item)?;
+                    let added = self.with(|c| {
+                        c.execute(
+                            "INSERT OR IGNORE INTO history(id, finished, summary) VALUES (?1, ?2, ?3)",
+                            params![id, finished, summary],
+                        )
+                    })?;
+                    report.history += added;
+                }
+            }
+        }
+
+        // Unfinished sessions.
+        if let Ok(entries) = std::fs::read_dir(upload_dir) {
+            for entry in entries.flatten() {
+                let dir = entry.path();
+                let Some(id) = dir.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+                    continue;
+                };
+                if !crate::api::is_session_id(&id) || !dir.is_dir() {
+                    continue;
+                }
+                let state_file = dir.join("stato.json");
+                let source = format!("stato:{id}");
+                if !state_file.exists() || self.imported(&source)? || self.session_exists(&id)? {
+                    continue;
+                }
+                let parsed = std::fs::read(&state_file)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<LegacySession>(&b).ok());
+                if let Some(legacy) = parsed {
+                    if legacy.id == id {
+                        if let Some(session) = legacy.into_session(display_root) {
+                            self.save_session(&session)?;
+                            report.sessions += 1;
+                        }
+                    }
+                }
+                self.mark_imported(&source)?;
+            }
+        }
+        Ok(report)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ImportReport {
+    pub fingerprints: usize,
+    pub history: usize,
+    pub sessions: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::State;
+
+    #[test]
+    fn legacy_file_name_matches_python() {
+        // Python: hashlib.sha1("budapest".encode()).hexdigest()
+        let p = legacy_fingerprint_file(Path::new("/x"), "Budapest");
+        let digest = hex::encode(Sha1::digest(b"budapest"));
+        assert_eq!(
+            p.file_name().and_then(|n| n.to_str()),
+            Some(format!("{digest}.json").as_str())
+        );
+    }
+
+    #[test]
+    fn import_is_idempotent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let up = dir.path();
+        std::fs::create_dir_all(up.join("impronte")).expect("mkdir");
+        std::fs::write(
+            up.join("impronte/x.json"),
+            r#"{"nome": "Budapest", "impronte": {"aa": "Budapest_001.jpg", "bb": "Budapest_002.mp4"}}"#,
+        )
+        .expect("write");
+        std::fs::write(
+            up.join("ultimi.json"),
+            r#"[{"id": "0123456789ab", "nome": "Budapest", "stato": "fatto", "creata": 1.0, "nomi": [], "errori": []}]"#,
+        )
+        .expect("write");
+        let sid = "abcdefabcdef";
+        std::fs::create_dir_all(up.join(sid)).expect("mkdir");
+        std::fs::write(
+            up.join(sid).join("stato.json"),
+            format!(
+                r#"{{"id": "{sid}", "nome": "Roma", "modo": "nuova", "totale": 2, "stato": "conversione", "creata": 5.0,
+                "ricevute": {{"0": {{"percorso": "/in-arrivo/{sid}/0000", "nome_file": "a.heic", "modifica": 0, "dimensione": 10, "fatto": true}},
+                              "1": {{"percorso": "/in-arrivo/{sid}/0001", "nome_file": "b.heic", "modifica": 0, "dimensione": 10}}}},
+                "fatte": 1, "nomi": ["Roma_001.jpg"], "errori": [], "avviata": true}}"#
+            ),
+        )
+        .expect("write");
+        let db = Db::open(
+            &up.join("a.db"),
+            up.join("impronte"),
+            up.join("ultimi.json"),
+        )
+        .expect("db");
+        let r1 = db.import_legacy(up, "Archivio/Foto").expect("import");
+        assert_eq!((r1.fingerprints, r1.history, r1.sessions), (2, 1, 1));
+        let r2 = db.import_legacy(up, "Archivio/Foto").expect("import");
+        assert_eq!((r2.fingerprints, r2.history, r2.sessions), (0, 0, 0));
+        assert_eq!(db.fingerprints("budapest").expect("fp").len(), 2);
+        let active = db.active_sessions().expect("active");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].state, State::Queued);
+        assert!(active[0].resumed && active[0].started);
+        assert!(active[0].received[&0].done && !active[0].received[&1].done);
+        assert!(up.join(sid).join("stato.json").exists());
+    }
+}

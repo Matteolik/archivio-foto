@@ -1,0 +1,128 @@
+//! Configuration from environment variables.
+//!
+//! Variable names are part of the contract with the compose file on the NAS and must not change.
+
+use std::path::PathBuf;
+use std::str::FromStr;
+
+/// Hardware video acceleration mode (`VIDEO_ACCELERATION`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Acceleration {
+    Auto,
+    Qsv,
+    Vaapi,
+    Software,
+}
+
+impl FromStr for Acceleration {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "qsv" => Ok(Self::Qsv),
+            "vaapi" => Ok(Self::Vaapi),
+            "software" | "" => Ok(Self::Software),
+            other => Err(format!("unknown VIDEO_ACCELERATION value: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Final archive (`CARTELLA_FOTO`, default `/foto`).
+    pub photos_dir: PathBuf,
+    /// Incoming uploads and state (`CARTELLA_ARRIVO`, default `/in-arrivo`).
+    pub upload_dir: PathBuf,
+    /// SQLite database (`DATABASE_PATH`, default `<upload_dir>/archivio.db`).
+    pub database_path: PathBuf,
+    /// How the archive path appears in messages (`NOME_MOSTRATO`).
+    pub display_root: String,
+    pub port: u16,
+    pub jpeg_quality: u8,
+    pub max_file_mb: u64,
+    pub max_files: u32,
+    pub min_free_gb: f64,
+    pub video_crf: String,
+    pub video_preset: String,
+    pub video_max_side: u32,
+    pub video_acceleration: Acceleration,
+    pub video_device: PathBuf,
+    pub video_workers: usize,
+    pub image_workers: usize,
+    pub upload_parallel: u32,
+    pub telegram_token: String,
+    pub telegram_chat_id: String,
+    pub telegram_api: String,
+    pub version: String,
+}
+
+fn var(name: &str, default: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| default.to_string())
+}
+
+fn parse<T: FromStr>(name: &str, default: T) -> anyhow::Result<T> {
+    match std::env::var(name) {
+        Ok(v) if !v.trim().is_empty() => v
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("invalid value for {name}: {v}")),
+        _ => Ok(default),
+    }
+}
+
+impl Config {
+    pub fn from_env() -> anyhow::Result<Self> {
+        let upload_dir = PathBuf::from(var("CARTELLA_ARRIVO", "/in-arrivo"));
+        let database_path = std::env::var("DATABASE_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| upload_dir.join("archivio.db"));
+        let quality: u8 = parse("QUALITA_JPEG", 92)?;
+        Ok(Self {
+            photos_dir: PathBuf::from(var("CARTELLA_FOTO", "/foto")),
+            upload_dir,
+            database_path,
+            display_root: var("NOME_MOSTRATO", "Archivio/Foto"),
+            port: parse("PORTA", 8080)?,
+            jpeg_quality: quality.clamp(1, 100),
+            max_file_mb: parse("MAX_FILE_MB", 4096)?,
+            max_files: parse("MAX_FOTO", 500)?,
+            min_free_gb: parse("MIN_LIBERO_GB", 5.0)?,
+            video_crf: var("VIDEO_CRF", "20"),
+            video_preset: var("VIDEO_PRESET", "veryfast"),
+            video_max_side: parse("VIDEO_MAX_LATO", 1920)?,
+            video_acceleration: parse("VIDEO_ACCELERATION", Acceleration::Software)
+                .map_err(|e| anyhow::anyhow!(e))?,
+            video_device: PathBuf::from(var("VIDEO_DEVICE", "/dev/dri/renderD128")),
+            video_workers: parse::<usize>("VIDEO_WORKERS", 1)?.max(1),
+            image_workers: parse::<usize>("IMAGE_WORKERS", 1)?.max(1),
+            upload_parallel: parse::<u32>("UPLOAD_PARALLEL", 3)?.clamp(1, 8),
+            telegram_token: var("TELEGRAM_TOKEN", "").trim().to_string(),
+            telegram_chat_id: var("TELEGRAM_CHAT_ID", "").trim().to_string(),
+            telegram_api: var("TELEGRAM_API_URL", "https://api.telegram.org"),
+            version: var("VERSIONE", "dev"),
+        })
+    }
+
+    /// Telegram is active only with a real token and chat id (placeholders are ignored).
+    pub fn telegram_enabled(&self) -> bool {
+        !self.telegram_token.is_empty()
+            && !self.telegram_chat_id.is_empty()
+            && !self.telegram_token.contains("INCOLLA")
+    }
+
+    pub fn max_file_bytes(&self) -> u64 {
+        self.max_file_mb.saturating_mul(1024 * 1024)
+    }
+
+    pub fn min_free_bytes(&self) -> u64 {
+        (self.min_free_gb.max(0.0) * 1024.0 * 1024.0 * 1024.0) as u64
+    }
+
+    pub fn fingerprints_dir(&self) -> PathBuf {
+        self.upload_dir.join("impronte")
+    }
+
+    pub fn recent_json(&self) -> PathBuf {
+        self.upload_dir.join("ultimi.json")
+    }
+}

@@ -128,7 +128,7 @@ progress { margin:16px 0 10px; height:6px; } progress::-webkit-progress-bar { ba
 <script>
 const $ = id => document.getElementById(id);
 const PEZZO = 8 * 1024 * 1024;   // i file partono a pezzi da 8 MB: se la linea cade si riprende da li'
-const INSIEME = 3;               // file inviati in parallelo
+const INSIEME = Math.max(1, Math.min(8, Number("{{UPLOAD_PARALLEL}}") || 3));  // file inviati in parallelo (UPLOAD_PARALLEL)
 let foto = [], invio = null, attivo = false, finiti = new Set(), inviati = [];
 
 function mostra(...ids) {
