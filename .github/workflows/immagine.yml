@@ -86,7 +86,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Startup and real archive test
-        run: bash tests/tools/container_smoke.sh archivio-foto:prova "${{ needs.versione.outputs.versione }}" >> "$GITHUB_STEP_SUMMARY"
+        run: bash tests/tools/container_smoke.sh archivio-foto:prova "${{ needs.versione.outputs.versione }}" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io

@@ -55,7 +55,11 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Startup, real archive and measurements
-        run: bash tests/tools/container_smoke.sh archivio-foto:rust "rust-${{ github.sha }}" >> "$GITHUB_STEP_SUMMARY"
+        run: bash tests/tools/container_smoke.sh archivio-foto:rust "rust-${{ github.sha }}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Same test on 1.5.0 (Python) for comparison
+        run: |
+          docker pull -q ghcr.io/matteolik/archivio-foto:1.5.0
+          bash tests/tools/container_smoke.sh ghcr.io/matteolik/archivio-foto:1.5.0 1.5.0 | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
