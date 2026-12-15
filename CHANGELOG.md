@@ -8,6 +8,17 @@ On every publish, GitHub Actions reads the first version below and creates the t
 and the image `ghcr.io/matteolik/archivio-foto:X.Y.Z` (and `:latest`). Releases exist from 1.5.0; older
 versions are described only here. Each version has a one-line Italian summary (`In breve`).
 
+## [2.0.2] – 2026-12-15
+
+> In breve: l'invio dall'iPhone non resta più bloccato: se un pezzo non riceve risposta entro 2 minuti, la pagina
+> riprova da sola e riparte da dove il NAS era arrivato.
+
+### Fixed
+- Upload could hang forever: when the connection stalled without dropping (seen on iPhone Wi-Fi with a 228-file
+  upload), `fetch` waited indefinitely, so neither an error nor the automatic retry ever happened. Every request
+  from the page now has a time limit (2 minutes per 8 MB chunk, 20 seconds for the other requests); on timeout the
+  page asks the NAS how much arrived and resumes from there, like after a dropped connection.
+
 ## [2.0.1] – 2026-12-15
 
 > In breve: aggiornamenti di sicurezza e manutenzione delle librerie Rust; nessun cambiamento per chi usa la pagina.

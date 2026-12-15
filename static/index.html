@@ -137,9 +137,26 @@ function mostra(...ids) {
 function mb(b) { return (b / 1048576).toLocaleString("it-IT", { maximumFractionDigits: 1 }) + " MB"; }
 function tre(n) { return String(n).padStart(3, "0"); }
 const pausa = ms => new Promise(r => setTimeout(r, ms));
+// Ogni richiesta ha un tempo massimo: se la linea si inceppa senza cadere, iOS aspetterebbe all'infinito.
+const TEMPO_RICHIESTA = window.__tempoRichiesta || 20000;   // richieste brevi
+const TEMPO_PEZZO = window.__tempoPezzo || 120000;          // un pezzo da 8 MB (anche con linea lenta)
+async function richiesta(url, opz = {}, ms = TEMPO_RICHIESTA) {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), ms);
+  try {
+    const r = await fetch(url, { ...opz, signal: c.signal });
+    let d; try { d = await r.json(); } catch (e) {
+      if (c.signal.aborted) throw e;
+      d = { ok: false, errore: "Risposta non valida dal NAS (" + r.status + ")" };
+    }
+    return { r, d };
+  } catch (e) {
+    if (c.signal.aborted) throw new Error("Il NAS non risponde");
+    throw e;
+  } finally { clearTimeout(t); }
+}
 async function api(url, opz = {}) {
-  const r = await fetch(url, opz);
-  let d; try { d = await r.json(); } catch { d = { ok: false, errore: "Risposta non valida dal NAS (" + r.status + ")" }; }
+  const { d } = await richiesta(url, opz);
   if (!d.ok) throw new Error(d.errore || "Errore");
   return d;
 }
@@ -360,10 +377,9 @@ async function inviaFile(i) {
         da = p.ricevuti; inviati[i] = da;
       }
       const fine = Math.min(da + PEZZO, f.size);
-      const r = await fetch(`/api/foto/${invio}/${i}?da=${da}&totale=${f.size}`, { method: "PUT", body: f.slice(da, fine),
+      const { r, d } = await richiesta(`/api/foto/${invio}/${i}?da=${da}&totale=${f.size}`, { method: "PUT", body: f.slice(da, fine),
         headers: { "Content-Type": "application/octet-stream",
-                   "X-Nome-File": encodeURIComponent(f.name), "X-Ultima-Modifica": String(f.lastModified || 0) } });
-      let d; try { d = await r.json(); } catch { d = { ok: false, errore: "Risposta non valida dal NAS (" + r.status + ")" }; }
+                   "X-Nome-File": encodeURIComponent(f.name), "X-Ultima-Modifica": String(f.lastModified || 0) } }, TEMPO_PEZZO);
       if (r.status === 409 && typeof d.ricevuti === "number") {  // posizione diversa o pezzo precedente ancora in arrivo
         da = d.ricevuti; inviati[i] = da;
         if (d.errore === "occupato") await pausa(3000);
