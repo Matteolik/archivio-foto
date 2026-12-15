@@ -104,8 +104,10 @@ async fn finish(app: &App, id: &str) {
         s.finished = Some(now_secs());
     });
     let dir = app.cfg.upload_dir.join(id);
-    let left = std::fs::read_dir(&dir)
-        .map(|d| d.flatten().filter(|e| e.path().is_file()).count())
+    // Only originals count (a 1.5.0 `stato.json` or a stray `.part` does not).
+    let left = app
+        .snapshot(id)
+        .map(|s| s.received.values().filter(|r| r.path.is_file()).count())
         .unwrap_or(0);
     if left == 0 {
         let _ = tokio::fs::remove_dir_all(&dir).await;
