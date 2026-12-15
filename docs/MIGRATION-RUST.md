@@ -93,8 +93,23 @@ Upload speed is limited by the network, not the server (both stream to disk); no
 
 ### GitHub Actions runner (amd64), container with `--memory 1536m`
 
-Written by `tests/tools/container_smoke.sh` in each run summary (image size, idle and peak RAM from `docker stats`,
-time for the 9 fixtures), for both the Rust image and 1.5.0. See the "Rust preview" run summaries.
+Same 9 fixtures (JPEG, 2 HEIC, PNG, GIF, WebP, DNG, 1080p HDR HEVC video, H.264 clip), measured by
+`tests/tools/container_smoke.sh` with `docker stats` (run 49428270408):
+
+| | 1.5.0 Python | 1.6.0 Rust |
+|---|---|---|
+| Image size | 150 MB | 274 MB |
+| RAM idle (`docker stats`) | 25.6 MiB | 2.1 MiB |
+| RAM peak while archiving | 466 MiB | 544 MiB |
+| Conversion time | 2.7 s | 3.8 s |
+| Hardware encoders available | none | h264_qsv, h264_vaapi |
+| Result | 7 photos, 2 videos, same names | 7 photos, 2 videos, same names |
+
+Honest reading: on small batches Rust is about 1 s slower (each file goes through separate tools: `vipsheader`,
+`raw-identify`, `ffprobe`, `exiftool` start-up for RAW) and its peak is ~80 MiB higher here (Debian's FFmpeg/libvips
+instead of the static FFmpeg and Pillow of 1.5.0). The image is ~120 MB bigger because Debian's FFmpeg brings many
+codec libraries and the Intel media drivers. Idle memory, crash isolation, resumable state, remux without
+re-encoding and the hardware encoders are the concrete gains.
 
 ### On the NAS
 
