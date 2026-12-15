@@ -97,7 +97,7 @@ fn local_from_ms(ms: i64) -> Option<DateTime> {
         return None;
     }
     let ts = jiff::Timestamp::from_millisecond(ms).ok()?;
-    Some(ts.to_zoned(TimeZone::system()).datetime())
+    Some(ts.to_zoned_datetime(TimeZone::system()).datetime())
 }
 
 /// Disk check, classification, dates and fingerprints for the files still to do.

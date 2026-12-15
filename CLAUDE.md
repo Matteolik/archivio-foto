@@ -3,7 +3,7 @@
 Archivio Foto is our own app (Matteo's and Claude's) running on Matteo's NAS (UGREEN DXP2800, UGOS, Intel N100,
 8 GB RAM). The NAS installs `ghcr.io/matteolik/archivio-foto:latest` automatically (Diun + Telegram bot, `AUTO`),
 so **whatever reaches `main` reaches the real photos**. The image ships `/usr/local/bin/python`, a shim that only
-answers the 1.x compose healthcheck (`scripts/python-healthcheck-compat`); keep it until the NAS compose drops that block.
+answers the 1.x compose healthcheck (`scripts/python-healthcheck-compat`); the NAS compose dropped that block on 15/12/2026, the shim stays for older composes.
 
 ## Language (about 90% English, 10% Italian)
 - **English:** code, identifiers, comments, logs, commits, PRs, `README.md`, this file, technical docs, workflows,
@@ -23,8 +23,10 @@ answers the 1.x compose healthcheck (`scripts/python-healthcheck-compat`); keep 
 - GitHub Actions (`immagine.yml`) reads the version from the changelog, runs all checks and a container test, and
   publishes `:X.Y.Z` + `:latest`, the tag `vX.Y.Z` and the Release (automation approved by Matteo on 14/12/2026).
   If the version already exists it stops. Tags are never created from here (pushing tags from Claude is refused).
-- Bigger work happens on a branch (preview image `:rust` from `rust-preview.yml` on the `rust` branch, never
-  `:latest`), merged only with Matteo's OK.
+- **Ask Matteo before anything reaches GitHub** (his rule, 15/12/2026): pushes to any branch, merges, versions,
+  deleting branches or images. Prepare and test locally, describe what will be published, wait for his explicit OK.
+- Bigger work happens on a branch with a pull request (`controlli.yml` runs the checks on PRs and publishes
+  nothing), merged only with Matteo's OK.
 - Dependabot only opens PRs: never auto-merge; updates reach `main` only with tests and a new version.
 - No credentials anywhere: Telegram token and chat ID exist only in the compose file on the NAS.
 

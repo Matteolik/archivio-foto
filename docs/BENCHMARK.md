@@ -9,7 +9,7 @@ archive: a separate test container on port 8078 with its own folders. Matteo's I
 ```yaml
 services:
   archivio-foto-prova:
-    image: ghcr.io/matteolik/archivio-foto:rust      # or :2.0.0 after the merge
+    image: ghcr.io/matteolik/archivio-foto:latest
     container_name: archivio-foto-prova
     ports:
       - "8078:8080"

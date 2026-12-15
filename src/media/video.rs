@@ -77,8 +77,8 @@ fn parse_info(json: &Value) -> Option<VideoInfo> {
                     return None;
                 }
                 let utc = DateTime::strptime("%Y-%m-%dT%H:%M:%S", &head).ok()?;
-                let ts = utc.to_zoned(TimeZone::UTC).ok()?.timestamp();
-                Some(ts.to_zoned(TimeZone::system()).datetime())
+                let ts = TimeZone::UTC.to_zoned_datetime(utc).ok()?.timestamp();
+                Some(ts.to_zoned_datetime(TimeZone::system()).datetime())
             })
         });
     Some(VideoInfo {

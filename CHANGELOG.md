@@ -8,6 +8,16 @@ On every publish, GitHub Actions reads the first version below and creates the t
 and the image `ghcr.io/matteolik/archivio-foto:X.Y.Z` (and `:latest`). Releases exist from 1.5.0; older
 versions are described only here. Each version has a one-line Italian summary (`In breve`).
 
+## [2.0.1] – 2026-12-15
+
+> In breve: aggiornamenti di sicurezza e manutenzione delle librerie Rust; nessun cambiamento per chi usa la pagina.
+
+### Changed
+- Rust dependencies updated (Dependabot PR #2), including jiff 1.x: two date conversions adapted to its new API.
+- CI: checks (format, Clippy, tests, cargo-deny) now also run on pull requests (`controlli.yml`), so Dependabot
+  updates are tested before anyone looks at them. The `rust` preview branch, its workflow and the `:rust` image are gone.
+- `CLAUDE.md`: nothing is published to GitHub without Matteo's explicit OK.
+
 ## [2.0.0] – 2026-12-15
 
 > In breve: versione 2: il programma sul NAS è stato riscritto in Rust. Pagina, nomi dei file, ordine, messaggi
