@@ -27,6 +27,26 @@ impl FromStr for Acceleration {
     }
 }
 
+/// Where decoding, HDR tone mapping and resizing happen when a hardware encoder is in use (`VIDEO_PIPELINE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pipeline {
+    /// Decode and filters on the CPU, only encoding on the GPU (2.0.0 behaviour).
+    Hybrid,
+    /// Decode, tone mapping (OpenCL), resize and encode on the GPU; CPU only as fallback.
+    Gpu,
+}
+
+impl FromStr for Pipeline {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "hybrid" | "ibrida" | "" => Ok(Self::Hybrid),
+            "gpu" => Ok(Self::Gpu),
+            other => Err(format!("unknown VIDEO_PIPELINE value: {other}")),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Final archive (`CARTELLA_FOTO`, default `/foto`).
@@ -47,6 +67,11 @@ pub struct Config {
     pub video_max_side: u32,
     pub video_acceleration: Acceleration,
     pub video_device: PathBuf,
+    pub video_pipeline: Pipeline,
+    /// Encoder threads for libx264 (`VIDEO_THREADS`, 0 = FFmpeg decides).
+    pub video_threads: u32,
+    /// Originals that could not be archived are kept this many days (`GIORNI_NON_ARCHIVIATI`).
+    pub kept_days: u32,
     pub video_workers: usize,
     pub image_workers: usize,
     /// Conversions running at the same time, photos and videos together (`MAX_CONVERSIONS`).
@@ -95,6 +120,10 @@ impl Config {
             video_acceleration: parse("VIDEO_ACCELERATION", Acceleration::Software)
                 .map_err(|e| anyhow::anyhow!(e))?,
             video_device: PathBuf::from(var("VIDEO_DEVICE", "/dev/dri/renderD128")),
+            video_pipeline: parse("VIDEO_PIPELINE", Pipeline::Hybrid)
+                .map_err(|e| anyhow::anyhow!(e))?,
+            video_threads: parse::<u32>("VIDEO_THREADS", 0)?.min(16),
+            kept_days: parse::<u32>("GIORNI_NON_ARCHIVIATI", 30)?.max(1),
             video_workers: parse::<usize>("VIDEO_WORKERS", 1)?.max(1),
             image_workers: parse::<usize>("IMAGE_WORKERS", 1)?.max(1),
             // Measured: a 48 MP HEIC (~530 MB) and a 4K HDR video (~660 MB) together peak at ~900 MB,
@@ -125,6 +154,11 @@ impl Config {
 
     pub fn fingerprints_dir(&self) -> PathBuf {
         self.upload_dir.join("impronte")
+    }
+
+    /// Originals that were not archived (failed conversion or stopped archive), one folder per upload.
+    pub fn kept_dir(&self) -> PathBuf {
+        self.upload_dir.join("non-archiviati")
     }
 
     pub fn recent_json(&self) -> PathBuf {

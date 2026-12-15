@@ -8,6 +8,60 @@ On every publish, GitHub Actions reads the first version below and creates the t
 and the image `ghcr.io/matteolik/archivio-foto:X.Y.Z` (and `:latest`). Releases exist from 1.5.0; older
 versions are described only here. Each version has a one-line Italian summary (`In breve`).
 
+## [2.0.3] – 2026-12-15
+
+> In breve: i file che non si riescono ad archiviare non si perdono più (restano sul NAS per 30 giorni), FFmpeg
+> bloccato non ferma più la coda, ogni file convertito viene controllato prima di finire in archivio, un invio
+> interrotto si riprende riscegliendo le stesse foto, e i video possono passare tutti dalla GPU (da provare).
+> Numero 2.0.3 per scelta di Matteo, anche se contiene funzioni nuove.
+
+### Action on the NAS (optional)
+- After installing, nothing is required. To move videos entirely to the GPU, first run the colour check
+  (`archivio-benchmark`, see `docs/BENCHMARK.md` and `docs/GUIDA-NAS.md`), then add `VIDEO_PIPELINE=gpu` to the
+  compose and recreate the Project.
+
+### Fixed
+- **Originals were deleted when they could not be archived**: a failed conversion, or an archive stopped by an
+  error (for example the archive disk almost full), removed the uploaded files at the end. They are now moved, with
+  their original names, to `/in-arrivo/non-archiviati/<name> - <id>/` and deleted after `GIORNI_NON_ARCHIVIATI` days
+  (30). The page and Telegram say how many and where. Leftover upload folders found at startup are kept the same way
+  (`recuperati - <id>`) instead of being deleted; finished uploads still holding files are never deleted.
+- **A copy of a failed file was skipped as a duplicate**: when the same content was sent twice in one upload and the
+  first copy failed, the second was counted as "already archived". It is now converted in its own right.
+- **A stuck FFmpeg blocked the whole queue**: videos had no time limit. A watchdog now stops FFmpeg when its output
+  time does not move for 10 minutes; the file falls back to software (or is reported and kept).
+- **Converted files were published without a check**. Videos: readable, H.264, within `VIDEO_MAX_LATO`, same
+  duration as the original (1 s or 1%), audio kept. Photos: complete JPEG (start and end markers), orientation
+  upright; copied JPEGs must have the original's size. A failed check means "not archived" (original kept).
+- **Database write failure after publishing**: it was only logged and the archive went on. The archive now stops
+  (the file just published stays), pending conversions are stopped and their temp files removed, the remaining
+  originals are kept.
+- Publishing without hard links now uses an atomic `renameat2(RENAME_NOREPLACE)` instead of check-then-rename.
+- Crash recovery also checks the size of a file found under the name being published, not only that it exists.
+- Folder sync errors after publishing are logged instead of ignored.
+- Page: a double tap on Archivia could create two uploads; the button is now disabled while starting.
+- Page: when iOS no longer gives access to the chosen photos (long time in background) the page said "Load failed"
+  after 15 retries; it now detects it and asks to choose the photos again.
+- `rust-version` was 1.80 but the dependencies need 1.89.
+
+### Added
+- **Resume an interrupted upload**: the page remembers the list of files (name and size). After a reload, a closed
+  tab or lost file access it says "N of M already on the NAS", the user chooses the same photos again and only the
+  missing ones are sent (`/api/stato` now also returns `arrivati`).
+- **Full GPU video pipeline** (`VIDEO_PIPELINE=gpu`, default `hybrid`): VAAPI decode, rotation with `transpose_vaapi`,
+  HDR→SDR with `tonemap_opencl` (handles the iPhone's HLG; `tonemap_vaapi` and `vpp_qsv` do not), `scale_vaapi`,
+  `h264_qsv`. Tested at startup; per-file fallback to software. The image now contains Intel's OpenCL runtime
+  (official .deb files pinned by SHA-256, not packaged in Debian trixie).
+- `archivio-benchmark`: software / hybrid / GPU timings and, for HDR, a colour check (CPU vs GPU tone mapping, both
+  x264 CRF 12) with a side-by-side video next to the source.
+- `VIDEO_THREADS` (x264 threads, 0 = automatic), `GIORNI_NON_ARCHIVIATI` (30).
+- CI publishes exactly the image that passed the container test (no second build), and also tags it
+  `:X.Y.Z-YYYYMMDD`, a tag that never moves, for exact rollbacks (`:X.Y.Z` is rebuilt every Monday).
+
+### Not done
+- reqwest 0.13: its `rustls` feature pulls in aws-lc (C build with cmake); the lean alternative needs a manual crypto
+  provider. Stays on 0.12 (no known issues) until there is a reason.
+
 ## [2.0.2] – 2026-12-15
 
 > In breve: l'invio dall'iPhone non resta più bloccato: se un pezzo non riceve risposta entro 2 minuti, la pagina

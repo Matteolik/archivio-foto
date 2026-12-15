@@ -44,3 +44,19 @@ add `group_add: ["<GID of /dev/dri/renderD128>"]` (find it with `ls -ln /dev/dri
 - Switch the production compose to `VIDEO_ACCELERATION=auto` (+ the `devices` lines) only if the hardware result is
   visually equivalent, clearly faster or lighter on CPU, and the file size is comparable.
 - Record the numbers in `docs/MIGRATION-RUST.md` (section "On the NAS") and in the project notes.
+
+## Full GPU pipeline (2.0.3, `VIDEO_PIPELINE=gpu`)
+
+Since 2.0.3 `archivio-benchmark` also runs the full GPU pipeline (VAAPI decode, `transpose_vaapi`, `tonemap_opencl`,
+`scale_vaapi`, `h264_qsv`) and, for HDR sources, a colour check: A = CPU tone mapping (`zscale` + `hable`), B = GPU
+tone mapping (`tonemap_opencl`), both re-encoded with x264 CRF 12 so SSIM measures tone mapping, not compression. It
+writes `confronto-<name>.mp4` (left CPU, right GPU) next to the source.
+
+- iPhone HDR is HLG (Dolby Vision 8.4 with an HLG base). `tonemap_vaapi` and `vpp_qsv=tonemap=1` are built for HDR10
+  (PQ) and give wrong colours on HLG without an error, so they are not used.
+- SSIM says how similar A and B are, not which one is right; `zscale` + `hable` is not a perfect HLG reference
+  either. Judge skin, sky and highlights against the same video played on the iPhone.
+- Set `VIDEO_PIPELINE=gpu` only after that check. At startup the app tests the pipeline on a synthetic 10-bit clip and
+  logs `video pipeline: GPU …`; if the OpenCL runtime or a filter is missing it logs a warning and stays hybrid.
+- The Intel OpenCL runtime is not packaged in Debian trixie: the image installs Intel's official .deb files, pinned
+  by version and SHA-256 (`Dockerfile`, `INTEL_*` build arguments).

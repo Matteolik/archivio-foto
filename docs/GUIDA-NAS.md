@@ -81,5 +81,13 @@ La prova si fa con un secondo container separato, che non tocca il tuo archivio:
   qualche informazione rispetto all'originale. Questa scelta non è cambiata.
 - Novità: i video che sono già nel formato giusto (per esempio un video H.264 normale) vengono copiati senza
   riconvertirli, quindi senza perdere qualità.
+- Dalla 2.0.3 i file che non si riescono ad archiviare non vengono più cancellati: restano in
+  `/volume3/docker/archivio-foto/in-arrivo/non-archiviati/<nome> - <codice>/` con il loro nome originale, per 30
+  giorni (`GIORNI_NON_ARCHIVIATI`). Il messaggio su Telegram dice quanti sono e dove.
+- Dalla 2.0.3 i video possono passare tutti dalla GPU (`VIDEO_PIPELINE=gpu`). Prima di accenderlo si fa la prova dei
+  colori: `archivio-benchmark /foto/<cartella>/<video>.MOV` su 2–3 video HDR veri dell'iPhone. Accanto al video
+  compare `confronto-<nome>.mp4` (a sinistra il processore, a destra la GPU): guarda pelle, cielo e luci forti.
+  Se va bene, aggiungi `- VIDEO_PIPELINE=gpu` al compose e ricrea il Progetto; nel log deve comparire
+  `video pipeline: GPU`.
 - Le impostazioni facoltative nuove (`VIDEO_ACCELERATION`, `MAX_CONVERSIONS`, `UPLOAD_PARALLEL`) sono commentate nel
   compose di esempio: non serve toccarle.

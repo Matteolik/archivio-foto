@@ -1,5 +1,5 @@
-# Checks for pull requests (Dependabot and work branches). Builds nothing and publishes nothing:
-# publishing happens only from main through immagine.yml, after Matteo's OK.
+# Checks for pull requests (Dependabot and work branches): code checks, image build and container test.
+# Publishing happens only from main through immagine.yml, after Matteo's OK.
 name: Controlli
 
 on:
@@ -25,3 +25,26 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --release
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+
+  # The image too (Dockerfile, Intel OpenCL packages, container test), without publishing it.
+  immagine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Version from CHANGELOG.md
+        id: v
+        run: echo "versione=$(grep -m1 -oP '^## \[\K[0-9]+\.[0-9]+\.[0-9]+(?=\])' CHANGELOG.md)" >> "$GITHUB_OUTPUT"
+      - name: Build (not published)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          pull: true
+          load: true
+          platforms: linux/amd64
+          provenance: false
+          tags: archivio-foto:prova
+          build-args: VERSIONE=${{ steps.v.outputs.versione }}
+          cache-from: type=gha
+      - name: Startup and real archive test
+        run: bash tests/tools/container_smoke.sh archivio-foto:prova "${{ steps.v.outputs.versione }}" | tee -a "$GITHUB_STEP_SUMMARY"

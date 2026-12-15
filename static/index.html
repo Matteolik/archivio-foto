@@ -56,6 +56,8 @@ body.trascina .tela { border-color:var(--acc); background:var(--acc2); }
 .riga-info { display:flex; align-items:center; margin-top:12px; font-size:14px; color:var(--t2); }
 .link { margin-left:auto; background:none; border:none; color:var(--ko); font:inherit; cursor:pointer; padding:0; }
 #avviso { color:var(--ko); font-size:13px; margin-top:8px; }
+#ripresa { border:1px solid var(--acc); border-radius:14px; padding:12px 14px; margin-bottom:16px; font-size:14px; line-height:1.4; }
+#ripresa button { margin-top:8px; }
 .nota { color:var(--t2); font-size:13px; margin:14px 2px 0; }
 .bottone { display:block; width:100%; border:none; border-radius:99px; padding:17px; font:700 17px -apple-system, system-ui, sans-serif;
            background:var(--acc); color:var(--su-acc); cursor:pointer; text-align:center; box-shadow:0 8px 28px -10px var(--ombra); }
@@ -84,6 +86,7 @@ progress { margin:16px 0 10px; height:6px; } progress::-webkit-progress-bar { ba
 <div class="testa"><div class="logo"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 8"/></svg></div><div><h1>Archivio foto</h1><p class="sotto">Dal telefono al NAS</p></div></div>
 
 <div id="modulo">
+  <div id="ripresa" class="nascosto"><div id="testoRipresa"></div><button class="link" id="lasciaRipresa">Lascia perdere quell'invio</button></div>
   <div class="blocco">
     <div class="etichetta">Cartella</div>
     <input type="text" id="nome" placeholder="Nome della cartella" autocomplete="off" autocapitalize="sentences" enterkeyhint="done">
@@ -130,6 +133,34 @@ const $ = id => document.getElementById(id);
 const PEZZO = 8 * 1024 * 1024;   // i file partono a pezzi da 8 MB: se la linea cade si riprende da li'
 const INSIEME = Math.max(1, Math.min(8, Number("{{UPLOAD_PARALLEL}}") || 3));  // file inviati in parallelo (UPLOAD_PARALLEL)
 let foto = [], invio = null, attivo = false, finiti = new Set(), inviati = [];
+// invio interrotto (pagina chiusa o file non piu' leggibili): si riprende riscegliendo le stesse foto
+let ripresa = null;   // { id, nome, elenco: [[nome, dimensione], ...] }
+const CHIAVE_ELENCO = "archivioFotoElenco";
+function salvaElenco(id, nome) {
+  try { localStorage.setItem(CHIAVE_ELENCO, JSON.stringify({ id, nome, elenco: foto.map(f => [f.name, f.size]) })); } catch {}
+}
+function leggiElenco(id) {
+  try { const e = JSON.parse(localStorage.getItem(CHIAVE_ELENCO) || "null"); return e && e.id === id ? e : null; } catch { return null; }
+}
+function dimentica() {
+  try { localStorage.removeItem("archivioFotoInvio"); localStorage.removeItem(CHIAVE_ELENCO); } catch {}
+}
+function mostraRipresa(e, arrivati) {
+  ripresa = e;
+  const mancano = e.elenco.length - (arrivati || 0);
+  $("testoRipresa").textContent = `Invio «${e.nome}» interrotto: ${arrivati || 0} di ${e.elenco.length} file sono già sul NAS. ` +
+    `Scegli di nuovo le stesse foto e tocca Riprendi: partono solo ${mancano === 1 ? "quella che manca" : `le ${mancano} che mancano`}.`;
+  $("ripresa").classList.remove("nascosto");
+  $("nome").value = e.nome; $("nome").disabled = true; $("statoNome").textContent = "";
+  $("archivia").textContent = "Riprendi";
+  mostra("modulo");
+}
+function chiudiRipresa() {
+  ripresa = null;
+  $("ripresa").classList.add("nascosto");
+  $("nome").disabled = false; $("archivia").textContent = "Archivia";
+}
+$("lasciaRipresa").onclick = () => { dimentica(); chiudiRipresa(); $("nome").value = ""; };
 
 function mostra(...ids) {
   for (const id of ["modulo", "domanda", "avanzamento", "esito"]) $(id).classList.toggle("nascosto", !ids.includes(id));
@@ -318,12 +349,16 @@ function chiedi(c, quanti) {
   });
 }
 
+let avviando = false;   // un solo invio per tocco: un doppio tocco non deve crearne due
 $("archivia").onclick = async () => {
+  if (avviando || attivo) return;
   leggiScelta();
   const nome = $("nome").value.trim();
   if (!nome) { alert("Scrivi il nome della cartella."); $("nome").focus(); return; }
   if (!foto.length) { alert("Scegli almeno una foto o un video."); return; }
+  avviando = true; $("archivia").disabled = true;
   try {
+    if (ripresa) { riprendi(); return; }
     const c = await api("/api/controlla?nome=" + encodeURIComponent(nome));
     let modo = "nuova", cartella = c.nome;
     if (c.esiste && c.ultima > 0) {
@@ -336,9 +371,24 @@ $("archivia").onclick = async () => {
       body: JSON.stringify({ nome: cartella, modo, totale: foto.length }) });
     invio = s.id; finiti = new Set(); inviati = foto.map(() => 0);
     try { localStorage.setItem("archivioFotoInvio", invio); } catch {}
+    salvaElenco(invio, cartella);
     carica();
   } catch (e) { alert(e.message); mostra("modulo"); }
+  finally { avviando = false; $("archivia").disabled = false; }
 };
+
+// ripresa: le foto riscelte vengono rimesse al loro posto nell'invio (riconosciute da nome e dimensione);
+// quelle gia' arrivate sul NAS non ripartono, quelle non riscelte restano segnate come mancanti
+function riprendi() {
+  const scelte = new Map(foto.map(f => [`${f.name}|${f.size}`, f]));
+  const nuove = ripresa.elenco.map(([n, d]) => scelte.get(`${n}|${d}`) || { name: n, size: d, mancante: true });
+  const ignorate = foto.length - nuove.filter(f => !f.mancante).length;
+  foto = nuove; invio = ripresa.id; finiti = new Set(); inviati = foto.map(() => 0);
+  chiudiRipresa();
+  $("avviso").textContent = ignorate > 0 ? `${ignorate} file scelti non facevano parte di quell'invio: ignorati.` : "";
+  $("avviso").classList.toggle("nascosto", !(ignorate > 0));
+  carica();
+}
 
 // schermo sempre acceso durante l'invio (se l'iPhone si blocca, iOS sospende la pagina)
 let bloccoSchermo = null;
@@ -359,6 +409,11 @@ function quandoVisibile() {
 document.addEventListener("visibilitychange", () => { if (!document.hidden && attivo) schermoAcceso(true); });
 
 class Definitivo extends Error {}  // errore che non si risolve riprovando (es. spazio finito)
+class Illeggibile extends Definitivo {}  // iOS non da' piu' accesso al file scelto: va riscelto
+// dopo molto tempo in secondo piano iOS puo' togliere l'accesso alle foto scelte: l'errore sembra di rete
+async function leggibile(f, da) {
+  try { await f.slice(da, Math.min(da + 1, f.size)).arrayBuffer(); return true; } catch { return false; }
+}
 
 async function posizione(i) {
   const d = await api(`/api/foto/${invio}/${i}`);
@@ -375,6 +430,7 @@ async function inviaFile(i) {
         chiesto = true;
         if (p.completo) { inviati[i] = f.size; return; }
         da = p.ricevuti; inviati[i] = da;
+        if (f.mancante) throw new Illeggibile(`«${f.name}» non è tra le foto riscelte`);
       }
       const fine = Math.min(da + PEZZO, f.size);
       const { r, d } = await richiesta(`/api/foto/${invio}/${i}?da=${da}&totale=${f.size}`, { method: "PUT", body: f.slice(da, fine),
@@ -392,6 +448,7 @@ async function inviaFile(i) {
     } catch (e) {
       if (e instanceof Definitivo) throw e;
       await quandoVisibile();               // pagina sospesa da iOS: si riprende al ritorno
+      if (!(await leggibile(f, da))) throw new Illeggibile(`l'iPhone non dà più accesso a «${f.name}»`);
       if (++errori > 15) throw e;
       $("dettaglio").textContent = `Linea persa, riprovo (${errori}/15)…`;
       await pausa(Math.min(30, 2 * errori) * 1000);
@@ -440,6 +497,14 @@ async function carica() {
     segui(invio);
   } catch (e) {
     attivo = false; schermoAcceso(false);
+    const e2 = invio && leggiElenco(invio);
+    if (e instanceof Illeggibile && e2) {
+      foto = []; aggiorna();
+      mostraRipresa(e2, finiti.size);
+      $("avviso").textContent = `Invio fermo: ${e.message}. Scegli di nuovo le foto per finire.`;
+      $("avviso").classList.remove("nascosto");
+      return;
+    }
     $("fase").textContent = `Invio fermo: arrivati ${finiti.size} file su ${foto.length}.`;
     $("dettaglio").textContent = e.message;
     $("riprova").classList.remove("nascosto");
@@ -457,16 +522,17 @@ async function segui(id) {
     try { s = await api("/api/stato/" + id); errori = 0; }
     catch (e) {
       if (/non trovato/i.test(e.message) || ++errori > 30) {
-        $("fase").textContent = e.message; try { localStorage.removeItem("archivioFotoInvio"); } catch {}
+        $("fase").textContent = e.message; dimentica();
         $("riprova").classList.add("nascosto");
         return;
       }
       await quandoVisibile(); await pausa(3000); continue;  // linea assente un momento: si continua a seguire
     }
     if (s.stato === "fatto" || s.stato === "errore") { esito(s); return; }
-    if (s.stato === "caricamento") {  // pagina chiusa durante l'invio: le foto vanno riscelte
-      try { localStorage.removeItem("archivioFotoInvio"); } catch {}
-      mostra("modulo"); return;
+    if (s.stato === "caricamento") {  // pagina chiusa durante l'invio: si riprende riscegliendo le stesse foto
+      const e = leggiElenco(id);
+      if (e) { mostraRipresa(e, s.arrivati); return; }
+      dimentica(); mostra("modulo"); return;
     }
     $("fase").textContent = s.stato === "in coda" ? "In attesa del NAS…" : `Conversione ${Math.min(s.fatte + 1, s.totale)} di ${s.totale}…` + (s.dettaglio ? `\n${s.dettaglio}` : "");
     $("barra").max = s.totale; $("barra").value = s.fatte;
@@ -475,7 +541,7 @@ async function segui(id) {
 }
 
 function esito(s) {
-  try { localStorage.removeItem("archivioFotoInvio"); } catch {}
+  dimentica();
   const ok = s.stato === "fatto" && !s.errori.length;
   $("testoEsito").innerHTML = "";
   const t = document.createElement("div");
@@ -504,7 +570,7 @@ async function ultimi() {
       const usa = document.createElement("span"); usa.textContent = "Usa ›";
       r.append(testo, usa);
       r.onclick = () => {
-        if (attivo || !$("avanzamento").classList.contains("nascosto") || !$("domanda").classList.contains("nascosto")) return;
+        if (ripresa || attivo || !$("avanzamento").classList.contains("nascosto") || !$("domanda").classList.contains("nascosto")) return;
         if ($("modulo").classList.contains("nascosto")) { foto = []; aggiorna(); mostra("modulo"); }
         $("nome").value = u.nome; controllaNome();
         window.scrollTo({ top: 0, behavior: "smooth" });

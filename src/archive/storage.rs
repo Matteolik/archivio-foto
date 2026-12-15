@@ -50,11 +50,16 @@ pub fn sync_file(path: &Path) -> std::io::Result<()> {
     std::fs::File::open(path)?.sync_all()
 }
 
-/// Flushes a directory entry (after a rename).
-pub fn sync_dir(path: &Path) {
-    if let Ok(d) = std::fs::File::open(path) {
-        let _ = d.sync_all();
-    }
+/// Flushes a directory entry (after a link or rename).
+pub fn sync_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::File::open(path)?.sync_all()
+}
+
+/// Renames `from` to `to`, failing if `to` exists (atomic `RENAME_NOREPLACE`, no check-then-rename race).
+pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use nix::fcntl::{renameat2, RenameFlags, AT_FDCWD};
+    renameat2(AT_FDCWD, from, AT_FDCWD, to, RenameFlags::RENAME_NOREPLACE)
+        .map_err(|e| std::io::Error::from_raw_os_error(e as i32))
 }
 
 /// Publishes `temp` as `final_path` without ever overwriting an existing file.
@@ -64,18 +69,59 @@ pub fn publish_no_overwrite(temp: &Path, final_path: &Path) -> std::io::Result<(
     match std::fs::hard_link(temp, final_path) {
         Ok(()) => std::fs::remove_file(temp)?,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
-        Err(_) => {
-            // Filesystems without hard links: check, then rename (single worker, so no race).
-            if final_path.exists() {
-                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
-            }
-            std::fs::rename(temp, final_path)?;
-        }
+        // Filesystems without hard links: atomic rename that refuses an existing destination.
+        Err(_) => rename_no_replace(temp, final_path)?,
     }
     if let Some(parent) = final_path.parent() {
-        sync_dir(parent);
+        if let Err(e) = sync_dir(parent) {
+            // The file is published; only its durability after a power cut is in doubt.
+            tracing::warn!(folder = %parent.display(), error = %e, "folder sync failed");
+        }
     }
     Ok(())
+}
+
+/// Moves an original that was not archived into `kept_dir` (same filesystem: a rename, no copy),
+/// under its original name made safe; never overwrites. Returns the new path.
+pub fn keep_original(
+    src: &Path,
+    kept_dir: &Path,
+    original_name: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(kept_dir)?;
+    let safe: String = original_name
+        .chars()
+        .map(|c| {
+            if c == '/' || c == '\\' || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let safe = safe.trim_start_matches('.').trim();
+    let base = if safe.is_empty() { "file" } else { safe };
+    let (stem, ext) = match base.rfind('.') {
+        Some(i) if i > 0 => (&base[..i], &base[i..]),
+        _ => (base, ""),
+    };
+    for k in 1..1000u32 {
+        let name = if k == 1 {
+            format!("{stem}{ext}")
+        } else {
+            format!("{stem} ({k}){ext}")
+        };
+        let dst = kept_dir.join(name);
+        match rename_no_replace(src, &dst) {
+            Ok(()) => {
+                let _ = sync_dir(kept_dir);
+                return Ok(dst);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
 }
 
 /// True if `path` is inside `root` (no symlink escapes). Both must exist.
@@ -103,6 +149,38 @@ mod tests {
         publish_no_overwrite(&a, &b).expect("publish");
         assert_eq!(std::fs::read(&b).expect("read"), b"new");
         assert!(!a.exists());
+    }
+
+    #[test]
+    fn rename_never_overwrites() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        std::fs::write(&a, b"new").expect("write");
+        std::fs::write(&b, b"old").expect("write");
+        let e = rename_no_replace(&a, &b).expect_err("must refuse");
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&b).expect("read"), b"old");
+        assert!(a.exists());
+    }
+
+    #[test]
+    fn kept_originals_get_safe_unique_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kept = dir.path().join("non-archiviati").join("x");
+        for content in [b"1", b"2"] {
+            let src = dir.path().join("0001");
+            std::fs::write(&src, content).expect("write");
+            keep_original(&src, &kept, "../IMG_1.HEIC").expect("keep");
+        }
+        assert_eq!(
+            std::fs::read(kept.join("_IMG_1.HEIC")).expect("first"),
+            b"1"
+        );
+        assert_eq!(
+            std::fs::read(kept.join("_IMG_1 (2).HEIC")).expect("second"),
+            b"2"
+        );
     }
 
     #[test]

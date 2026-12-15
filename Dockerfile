@@ -16,6 +16,12 @@ LABEL org.opencontainers.image.version="$VERSIONE" \
       org.opencontainers.image.description="Archivio Foto: photos and videos from the iPhone to the NAS (JPEG and MP4)"
 # Media tools from Debian (security updates come with the base image).
 # amd64 also gets the Intel media drivers for optional Quick Sync / VAAPI encoding (non-free component).
+# Intel OpenCL runtime for the GPU pipeline (`tonemap_opencl`): not packaged in Debian trixie, so the
+# official Intel .deb files are used, pinned by version and SHA-256 (a mismatch stops the build).
+ARG INTEL_CR=26.35.39758.10
+ARG INTEL_IGC=2.41.5
+ARG INTEL_IGC_BUILD=2.41.5+22716
+ARG INTEL_GMM=22.10.0
 RUN set -eux; \
     if [ "$TARGETARCH" = "amd64" ]; then \
       sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources; \
@@ -25,6 +31,26 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
       libvips-tools libheif-plugin-libde265 libheif-plugin-dav1d \
       libraw-bin libimage-exiftool-perl ffmpeg tzdata ca-certificates $hw; \
+    if [ "$TARGETARCH" = "amd64" ]; then \
+      apt-get install -y --no-install-recommends curl ocl-icd-libopencl1; \
+      mkdir /tmp/intel; cd /tmp/intel; \
+      CR="https://github.com/intel/compute-runtime/releases/download/$INTEL_CR"; \
+      IGC="https://github.com/intel/intel-graphics-compiler/releases/download/v$INTEL_IGC"; \
+      curl -fsSLO "$IGC/intel-igc-core-2_${INTEL_IGC_BUILD}_amd64.deb"; \
+      curl -fsSLO "$IGC/intel-igc-opencl-2_${INTEL_IGC_BUILD}_amd64.deb"; \
+      curl -fsSLO "$CR/intel-opencl-icd_${INTEL_CR}-0_amd64.deb"; \
+      curl -fsSLO "$CR/libigdgmm12_${INTEL_GMM}_amd64.deb"; \
+      printf '%s  %s\n' \
+        0a6e64a663ae65a0fa02d6912ae3b6b37cf85b90c21cc423fd9fef70aaf4f628 "intel-igc-core-2_${INTEL_IGC_BUILD}_amd64.deb" \
+        779e1b9e88098eb25711e9a8f67c2752665bad22f134aa40ed5649f6e1b87058 "intel-igc-opencl-2_${INTEL_IGC_BUILD}_amd64.deb" \
+        61712caaddeba3d38e4f79e2a0fb23fea25596ca2d72c3144c6eea2331ec4301 "intel-opencl-icd_${INTEL_CR}-0_amd64.deb" \
+        6031a63d6e8a12ce61c14efc15f2c8e727061286e3820b8594e6d00615e04d54 "libigdgmm12_${INTEL_GMM}_amd64.deb" \
+        | sha256sum -c -; \
+      apt-get install -y --no-install-recommends ./*.deb; \
+      cd /; rm -rf /tmp/intel; \
+      apt-get purge -y curl; apt-get autoremove -y; \
+      ffmpeg -hide_banner -filters | grep -q ' tonemap_opencl '; \
+    fi; \
     rm -rf /var/lib/apt/lists/*; \
     ffmpeg -hide_banner -filters | grep -q ' zscale '; \
     ffmpeg -hide_banner -filters | grep -q ' tonemap '; \

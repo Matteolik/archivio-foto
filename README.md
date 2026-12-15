@@ -35,6 +35,9 @@ never in this repository.
 | `MAX_CONVERSIONS` | 1 | conversions at the same time (photos + videos) |
 | `IMAGE_WORKERS` / `VIDEO_WORKERS` | 1 / 1 | per-type limits inside `MAX_CONVERSIONS` |
 | `UPLOAD_PARALLEL` | 3 | files the page uploads in parallel |
+| `VIDEO_PIPELINE` | hybrid | `hybrid` (CPU decode and filters, GPU encode) or `gpu` (decode, OpenCL tone mapping, resize and encode on the GPU; tested at startup, CPU fallback per file) |
+| `VIDEO_THREADS` | 0 | x264 threads (0 = FFmpeg decides) |
+| `GIORNI_NON_ARCHIVIATI` | 30 | days the originals that could not be archived are kept in `/in-arrivo/non-archiviati/` |
 | `MAX_FILE_MB` / `MAX_FOTO` | 4096 / 500 | per-file size and files per upload |
 | `MIN_LIBERO_GB` | 5 | free space to keep on the `/in-arrivo` disk |
 | `TELEGRAM_TOKEN` / `TELEGRAM_CHAT_ID` | – | notifications (optional) |

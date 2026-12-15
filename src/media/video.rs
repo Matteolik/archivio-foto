@@ -30,6 +30,34 @@ pub struct VideoInfo {
     pub taken: Option<DateTime>,
     pub audio_codec: Option<String>,
     pub audio_channels: u32,
+    /// Clockwise rotation needed for display (0, 90, 180, 270), from the display matrix.
+    pub rotation: u32,
+}
+
+/// Rotation from ffprobe: `side_data_list[].rotation` (FFmpeg 5+) or the old `rotate` tag.
+/// FFmpeg reports the display matrix angle counter-clockwise, so -90 means "turn 90° clockwise".
+fn rotation_of(video: &Value) -> u32 {
+    let from_side = video
+        .get("side_data_list")
+        .and_then(Value::as_array)
+        .and_then(|l| {
+            l.iter()
+                .find_map(|d| d.get("rotation").and_then(Value::as_f64))
+        });
+    let from_tag = video
+        .get("tags")
+        .and_then(|t| t.get("rotate"))
+        .and_then(Value::as_str)
+        .and_then(|r| r.trim().parse::<f64>().ok())
+        .map(|r| -r);
+    let degrees = from_side.or(from_tag).unwrap_or(0.0);
+    let clockwise = (-degrees).rem_euclid(360.0);
+    match ((clockwise / 90.0).round() as u32) % 4 {
+        1 => 90,
+        2 => 180,
+        3 => 270,
+        _ => 0,
+    }
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -96,6 +124,7 @@ fn parse_info(json: &Value) -> Option<VideoInfo> {
             .and_then(|a| a.get("channels"))
             .and_then(Value::as_u64)
             .unwrap_or(0) as u32,
+        rotation: rotation_of(video),
     })
 }
 
@@ -146,8 +175,8 @@ pub fn plan(info: &VideoInfo, max_side: u32) -> Plan {
         && !info.hdr
         && matches!(info.primaries.as_str(), "" | "bt709" | "unknown")
         && (max_side == 0 || info.width.max(info.height) <= max_side)
-        && info.width % 2 == 0
-        && info.height % 2 == 0;
+        && info.width.is_multiple_of(2)
+        && info.height.is_multiple_of(2);
     if !h264 {
         return Plan::Encode;
     }
@@ -232,6 +261,55 @@ async fn hw_works(enc: Encoder, device: &Path) -> bool {
     }
     matches!(
         process::run("ffmpeg", &a, false, &cancel, Duration::from_secs(30)).await,
+        Ok(out) if out.success
+    )
+}
+
+/// Startup test of the full GPU pipeline on a short synthetic 10-bit clip: VAAPI upload, OpenCL
+/// tone mapping, `scale_vaapi` and the hardware encoder. Any failure keeps the hybrid pipeline.
+pub async fn gpu_pipeline_works(cfg: &Config, enc: Encoder) -> bool {
+    let cancel = CancellationToken::new();
+    let mut va = OsString::from("vaapi=va:");
+    va.push(cfg.video_device.as_os_str());
+    let mut a: Vec<OsString> = args(["-hide_banner", "-loglevel", "error"]);
+    a.extend([OsString::from("-init_hw_device"), va]);
+    if enc == Encoder::Qsv {
+        a.extend(args(["-init_hw_device", "qsv=qs@va"]));
+    }
+    a.extend(args([
+        "-init_hw_device",
+        "opencl=ocl@va",
+        "-filter_hw_device",
+        "va",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=640x360:rate=25",
+        "-t",
+        "0.5",
+        "-vf",
+    ]));
+    let tail = if enc == Encoder::Qsv {
+        ",hwmap=derive_device=qsv,format=qsv"
+    } else {
+        ""
+    };
+    a.push(format!(
+        "format=p010,hwupload,hwmap=derive_device=opencl,tonemap_opencl=tonemap=hable:desat=0:t=bt709:m=bt709:p=bt709:r=tv:format=nv12,hwmap=derive_device=vaapi:reverse=1,scale_vaapi=w=320:h=180:format=nv12{tail}"
+    ).into());
+    a.extend(args([
+        "-c:v",
+        if enc == Encoder::Qsv {
+            "h264_qsv"
+        } else {
+            "h264_vaapi"
+        },
+        "-f",
+        "null",
+        "-",
+    ]));
+    matches!(
+        process::run("ffmpeg", &a, false, &cancel, Duration::from_secs(60)).await,
         Ok(out) if out.success
     )
 }
@@ -349,62 +427,172 @@ pub fn ffmpeg_args(
         Plan::Encode => {
             a.push("-vf".into());
             a.push(filters(info, cfg.video_max_side, enc).into());
-            match enc {
-                Encoder::Software => a.extend(args([
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    cfg.video_preset.as_str(),
-                    "-crf",
-                    cfg.video_crf.as_str(),
-                    "-profile:v",
-                    "high",
-                ])),
-                // Quality settings to be calibrated on the NAS (see docs/BENCHMARK.md).
-                Encoder::Qsv => a.extend(args([
-                    "-c:v",
-                    "h264_qsv",
-                    "-profile:v",
-                    "high",
-                    "-preset",
-                    "medium",
-                    "-global_quality",
-                    std::env::var("VIDEO_QSV_QUALITY")
-                        .unwrap_or_else(|_| "22".into())
-                        .as_str(),
-                ])),
-                Encoder::Vaapi => a.extend(args([
-                    "-c:v",
-                    "h264_vaapi",
-                    "-profile:v",
-                    "high",
-                    "-rc_mode",
-                    "CQP",
-                    "-qp",
-                    std::env::var("VIDEO_VAAPI_QP")
-                        .unwrap_or_else(|_| "22".into())
-                        .as_str(),
-                ])),
-            }
-            a.extend(args([
-                "-color_primaries",
-                "bt709",
-                "-color_trc",
-                "bt709",
-                "-colorspace",
-                "bt709",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-ac",
-                "2",
-            ]));
+            a.extend(encoder_args(cfg, enc));
         }
     }
     a.extend(tail_args(dst));
     a
 }
+
+/// Encoder, colour tags and audio: the same for the hybrid and the GPU pipeline.
+fn encoder_args(cfg: &Config, enc: Encoder) -> Vec<OsString> {
+    let mut a: Vec<OsString> = Vec::new();
+    match enc {
+        Encoder::Software => {
+            a.extend(args([
+                "-c:v",
+                "libx264",
+                "-preset",
+                cfg.video_preset.as_str(),
+                "-crf",
+                cfg.video_crf.as_str(),
+                "-profile:v",
+                "high",
+            ]));
+            if cfg.video_threads > 0 {
+                a.extend(args([
+                    "-threads".to_string(),
+                    cfg.video_threads.to_string(),
+                ]));
+            }
+        }
+        // Quality settings to be calibrated on the NAS (see docs/BENCHMARK.md).
+        Encoder::Qsv => a.extend(args([
+            "-c:v",
+            "h264_qsv",
+            "-profile:v",
+            "high",
+            "-preset",
+            "medium",
+            "-global_quality",
+            std::env::var("VIDEO_QSV_QUALITY")
+                .unwrap_or_else(|_| "22".into())
+                .as_str(),
+        ])),
+        Encoder::Vaapi => a.extend(args([
+            "-c:v",
+            "h264_vaapi",
+            "-profile:v",
+            "high",
+            "-rc_mode",
+            "CQP",
+            "-qp",
+            std::env::var("VIDEO_VAAPI_QP")
+                .unwrap_or_else(|_| "22".into())
+                .as_str(),
+        ])),
+    }
+    a.extend(args([
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-colorspace",
+        "bt709",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-ac",
+        "2",
+    ]));
+    a
+}
+
+/// Output size that fits `max_side` (0 = unchanged), keeps the aspect ratio and is even.
+fn fit(width: u32, height: u32, max_side: u32) -> (u32, u32) {
+    let (w, h) = (width.max(2) as f64, height.max(2) as f64);
+    let k = if max_side > 0 && w.max(h) > max_side as f64 {
+        max_side as f64 / w.max(h)
+    } else {
+        1.0
+    };
+    let even = |v: f64| ((v * k / 2.0).round() as u32).max(1) * 2;
+    (even(w), even(h))
+}
+
+/// GPU filter chain: frames never leave the GPU. Rotation with `transpose_vaapi`, HDR (HLG or PQ)
+/// tone mapping with `tonemap_opencl` (the Intel filters `tonemap_vaapi`/`vpp_qsv` do not handle the
+/// iPhone's HLG), resize with `scale_vaapi`, then mapped to QSV for `h264_qsv`.
+fn gpu_filters(info: &VideoInfo, max_side: u32, enc: Encoder) -> String {
+    let mut f: Vec<String> = Vec::new();
+    let (mut w, mut h) = (info.width, info.height);
+    match info.rotation {
+        90 => f.push("transpose_vaapi=dir=clock".into()),
+        180 => f.push("transpose_vaapi=dir=reversal".into()),
+        270 => f.push("transpose_vaapi=dir=cclock".into()),
+        _ => {}
+    }
+    if info.rotation == 90 || info.rotation == 270 {
+        std::mem::swap(&mut w, &mut h);
+    }
+    if info.hdr {
+        f.push(
+            "hwmap=derive_device=opencl,tonemap_opencl=tonemap=hable:desat=0:t=bt709:m=bt709:p=bt709:r=tv:format=nv12,hwmap=derive_device=vaapi:reverse=1"
+                .into(),
+        );
+    }
+    let (ow, oh) = fit(w, h, max_side);
+    f.push(format!("scale_vaapi=w={ow}:h={oh}:format=nv12"));
+    if enc == Encoder::Qsv {
+        f.push("hwmap=derive_device=qsv,format=qsv".into());
+    }
+    f.join(",")
+}
+
+/// Full GPU pipeline (`VIDEO_PIPELINE=gpu`): hardware decode, filters and encode.
+pub fn ffmpeg_args_gpu(
+    src: &Path,
+    dst: &Path,
+    info: &VideoInfo,
+    cfg: &Config,
+    enc: Encoder,
+) -> Vec<OsString> {
+    let mut a: Vec<OsString> = args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"]);
+    let mut va = OsString::from("vaapi=va:");
+    va.push(cfg.video_device.as_os_str());
+    a.extend([OsString::from("-init_hw_device"), va]);
+    if enc == Encoder::Qsv {
+        a.extend(args(["-init_hw_device", "qsv=qs@va"]));
+    }
+    if info.hdr {
+        a.extend(args([
+            "-init_hw_device",
+            "opencl=ocl@va",
+            "-filter_hw_device",
+            "ocl",
+        ]));
+    }
+    // Rotation is done on the GPU above, so FFmpeg must not add its own (CPU) transpose.
+    a.extend(args([
+        "-hwaccel",
+        "vaapi",
+        "-hwaccel_device",
+        "va",
+        "-hwaccel_output_format",
+        "vaapi",
+        "-noautorotate",
+        "-i",
+    ]));
+    a.push(src.into());
+    a.extend(args([
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-map_metadata",
+        "0",
+        "-vf",
+    ]));
+    a.push(gpu_filters(info, cfg.video_max_side, enc).into());
+    a.extend(encoder_args(cfg, enc));
+    a.extend(tail_args(dst));
+    a
+}
+
+/// FFmpeg is stopped if its output time does not move for this long (a stuck GPU driver or a
+/// pathological file must not block the queue).
+pub const STALL: Duration = Duration::from_secs(600);
 
 /// Runs ffmpeg, reporting the percentage from `-progress`.
 async fn run_ffmpeg(
@@ -413,9 +601,22 @@ async fn run_ffmpeg(
     progress: &(dyn Fn(u32) + Send + Sync),
     cancel: &CancellationToken,
 ) -> Result<(), RunError> {
-    let mut child = process::command("ffmpeg", a, true)
+    run_watched("ffmpeg", a, duration, progress, cancel, STALL).await
+}
+
+/// Runs a tool that writes FFmpeg `-progress` lines on stdout; killed when `out_time_us` stops
+/// moving for `stall` (watchdog), on cancellation, or when it fails.
+async fn run_watched(
+    program: &str,
+    a: &[OsString],
+    duration: f64,
+    progress: &(dyn Fn(u32) + Send + Sync),
+    cancel: &CancellationToken,
+    stall: Duration,
+) -> Result<(), RunError> {
+    let mut child = process::command(program, a, true)
         .spawn()
-        .map_err(|e| RunError::Spawn("ffmpeg".into(), e))?;
+        .map_err(|e| RunError::Spawn(program.into(), e))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let err_task = tokio::spawn(async move {
@@ -426,12 +627,21 @@ async fn run_ffmpeg(
         }
         text
     });
+    let last_move = std::sync::Mutex::new(std::time::Instant::now());
     let read = async {
         if let Some(out) = stdout {
             let mut lines = tokio::io::BufReader::new(out).lines();
+            let mut last_us = String::new();
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Some(us) = line.strip_prefix("out_time_us=") {
-                    if let (Ok(us), true) = (us.trim().parse::<f64>(), duration > 0.0) {
+                    let us = us.trim();
+                    if us != last_us {
+                        last_us = us.to_string();
+                        if let Ok(mut t) = last_move.lock() {
+                            *t = std::time::Instant::now();
+                        }
+                    }
+                    if let (Ok(us), true) = (us.parse::<f64>(), duration > 0.0) {
                         progress(((us / 1e6 / duration) * 100.0).clamp(0.0, 99.0) as u32);
                     }
                 }
@@ -439,32 +649,87 @@ async fn run_ffmpeg(
         }
         child.wait().await
     };
+    let watchdog = async {
+        let tick = (stall / 4).min(Duration::from_secs(30));
+        loop {
+            tokio::time::sleep(tick).await;
+            let idle = last_move.lock().map(|t| t.elapsed()).unwrap_or_default();
+            if idle >= stall {
+                return;
+            }
+        }
+    };
     let status = tokio::select! {
         s = read => s.map_err(|e| RunError::Failed(e.to_string()))?,
-        _ = cancel.cancelled() => {
-            return Err(RunError::Cancelled);
+        _ = cancel.cancelled() => return Err(RunError::Cancelled),
+        _ = watchdog => {
+            tracing::warn!(program, seconds = stall.as_secs(), "no progress: process stopped");
+            return Err(RunError::Timeout);
         }
     };
     let stderr = err_task.await.unwrap_or_default();
     if status.success() {
         Ok(())
     } else {
-        Err(RunError::Failed(process::last_line(&stderr, "ffmpeg")))
+        Err(RunError::Failed(process::last_line(&stderr, program)))
     }
 }
 
+/// Checks a converted video before it is published: readable, H.264, within the size limit,
+/// same duration as the original (within 1 s or 1%), audio kept when the original had it.
+pub async fn check_output(
+    dst: &Path,
+    source: &VideoInfo,
+    max_side: u32,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    let out = probe(dst, cancel)
+        .await
+        .ok_or_else(|| "video convertito illeggibile".to_string())?;
+    verify(&out, source, max_side)
+}
+
+fn verify(out: &VideoInfo, source: &VideoInfo, max_side: u32) -> Result<(), String> {
+    if out.codec != "h264" || out.width == 0 || out.height == 0 {
+        return Err(format!("video convertito non valido ({})", out.codec));
+    }
+    if max_side > 0 && out.width.max(out.height) > max_side {
+        return Err("video convertito più grande del previsto".into());
+    }
+    if source.duration > 0.0 {
+        let tolerance = (source.duration * 0.01).max(1.0);
+        if (out.duration - source.duration).abs() > tolerance {
+            return Err(format!(
+                "video convertito incompleto ({:.1} s invece di {:.1} s)",
+                out.duration, source.duration
+            ));
+        }
+    }
+    if source.audio_codec.is_some() && out.audio_codec.is_none() {
+        return Err("video convertito senza audio".into());
+    }
+    Ok(())
+}
+
 /// Archives a video at `dst`. Hardware failures fall back to software for this file.
+#[allow(clippy::too_many_arguments)]
 pub async fn convert(
     src: &Path,
     dst: &Path,
     info: &VideoInfo,
     cfg: &Config,
     encoder: Encoder,
+    gpu_pipeline: bool,
     progress: &(dyn Fn(u32) + Send + Sync),
     cancel: &CancellationToken,
 ) -> Result<Plan, String> {
     let p = plan(info, cfg.video_max_side);
-    let first = ffmpeg_args(src, dst, info, cfg, p, encoder);
+    let gpu = p == Plan::Encode && encoder != Encoder::Software && gpu_pipeline;
+    let first = if gpu {
+        ffmpeg_args_gpu(src, dst, info, cfg, encoder)
+    } else {
+        ffmpeg_args(src, dst, info, cfg, p, encoder)
+    };
     match run_ffmpeg(&first, info.duration, progress, cancel).await {
         Ok(()) => return Ok(p),
         Err(RunError::Cancelled) => return Err("interrotto".into()),
@@ -472,7 +737,7 @@ pub async fn convert(
             return Err(format!("video non convertito: {e}"));
         }
         Err(e) => {
-            tracing::warn!(error = %e, ?p, encoder = encoder.name(), "falling back to software encoding")
+            tracing::warn!(error = %e, ?p, gpu, encoder = encoder.name(), "falling back to software encoding")
         }
     }
     let _ = std::fs::remove_file(dst);
@@ -659,5 +924,124 @@ scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p,setparams=color_primaries=bt709
         )
         .expect("json");
         assert!(parse_info(&pic).is_none());
+    }
+
+    #[test]
+    fn rotation_from_display_matrix() {
+        let v: Value = serde_json::from_str(
+            r#"{"side_data_list":[{"side_data_type":"Display Matrix","rotation":-90}]}"#,
+        )
+        .expect("json");
+        assert_eq!(rotation_of(&v), 90);
+        let v: Value =
+            serde_json::from_str(r#"{"side_data_list":[{"rotation":90}]}"#).expect("json");
+        assert_eq!(rotation_of(&v), 270);
+        let v: Value =
+            serde_json::from_str(r#"{"side_data_list":[{"rotation":180}]}"#).expect("json");
+        assert_eq!(rotation_of(&v), 180);
+        let v: Value = serde_json::from_str(r#"{"tags":{"rotate":"90"}}"#).expect("json");
+        assert_eq!(rotation_of(&v), 90);
+        let v: Value = serde_json::from_str(r#"{}"#).expect("json");
+        assert_eq!(rotation_of(&v), 0);
+    }
+
+    #[test]
+    fn fit_keeps_aspect_and_even_sizes() {
+        assert_eq!(fit(3840, 2160, 1920), (1920, 1080));
+        assert_eq!(fit(2160, 3840, 1920), (1080, 1920));
+        assert_eq!(fit(1280, 720, 1920), (1280, 720));
+        assert_eq!(fit(1921, 1081, 0), (1922, 1082));
+        let (w, h) = fit(1440, 1080, 1000);
+        assert!(w <= 1000 && w.is_multiple_of(2) && h.is_multiple_of(2));
+    }
+
+    #[test]
+    fn gpu_chain() {
+        let mut i = info(
+            "hevc",
+            "Main 10",
+            "yuv420p10le",
+            3840,
+            2160,
+            true,
+            Some(("aac", 2)),
+        );
+        i.rotation = 90;
+        let f = gpu_filters(&i, 1920, Encoder::Qsv);
+        assert!(f.starts_with("transpose_vaapi=dir=clock,"));
+        assert!(f.contains("tonemap_opencl=tonemap=hable"));
+        assert!(f.contains("scale_vaapi=w=1080:h=1920:format=nv12"));
+        assert!(f.ends_with("hwmap=derive_device=qsv,format=qsv"));
+        assert!(!f.contains("vpp_qsv") && !f.contains("tonemap_vaapi"));
+        let sdr = info("hevc", "Main", "yuv420p", 1920, 1080, false, None);
+        assert_eq!(
+            gpu_filters(&sdr, 1920, Encoder::Vaapi),
+            "scale_vaapi=w=1920:h=1080:format=nv12"
+        );
+    }
+
+    #[test]
+    fn output_verification() {
+        let mut src = info(
+            "hevc",
+            "Main 10",
+            "yuv420p10le",
+            3840,
+            2160,
+            true,
+            Some(("aac", 2)),
+        );
+        src.duration = 60.0;
+        let mut out = info(
+            "h264",
+            "High",
+            "yuv420p",
+            1920,
+            1080,
+            false,
+            Some(("aac", 2)),
+        );
+        out.duration = 60.04;
+        assert!(verify(&out, &src, 1920).is_ok());
+        out.duration = 30.0;
+        assert!(verify(&out, &src, 1920).is_err());
+        out.duration = 60.0;
+        out.audio_codec = None;
+        assert!(verify(&out, &src, 1920).is_err());
+        out.audio_codec = Some("aac".into());
+        out.codec = "hevc".into();
+        assert!(verify(&out, &src, 1920).is_err());
+        out.codec = "h264".into();
+        out.width = 3840;
+        assert!(verify(&out, &src, 1920).is_err());
+    }
+
+    #[tokio::test]
+    async fn watchdog_stops_a_stuck_process() {
+        let cancel = CancellationToken::new();
+        let started = std::time::Instant::now();
+        let a = args(["-c", "echo out_time_us=1; echo out_time_us=1; sleep 30"]);
+        let r = run_watched("sh", &a, 10.0, &|_| {}, &cancel, Duration::from_millis(800)).await;
+        assert!(matches!(r, Err(RunError::Timeout)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn watchdog_lets_a_moving_process_finish() {
+        let cancel = CancellationToken::new();
+        let a = args([
+            "-c",
+            "for i in 1 2 3 4 5 6; do echo out_time_us=$i; sleep 0.3; done",
+        ]);
+        let r = run_watched(
+            "sh",
+            &a,
+            10.0,
+            &|_| {},
+            &cancel,
+            Duration::from_millis(1000),
+        )
+        .await;
+        assert!(r.is_ok());
     }
 }

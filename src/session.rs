@@ -69,6 +69,10 @@ pub struct Received {
     /// Final file name while it is being published (crash-safe reconciliation).
     #[serde(default)]
     pub publishing: Option<String>,
+    /// Size of the converted file being published: after a crash, a file with that name counts as
+    /// ours only if the size matches too.
+    #[serde(default)]
+    pub publishing_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +112,9 @@ pub struct Session {
     pub resumed: bool,
     #[serde(default)]
     pub finished: Option<f64>,
+    /// Originals that were not archived and were kept on the NAS (`non_archiviati`): count and folder.
+    #[serde(default)]
+    pub kept: Option<(u32, String)>,
 }
 
 pub fn now_secs() -> f64 {
@@ -138,6 +145,7 @@ impl Session {
             created: now_secs(),
             started: false,
             renamed: false,
+            kept: None,
             resumed: false,
             finished: None,
         }
@@ -151,6 +159,7 @@ impl Session {
             "modo": self.mode.as_str(),
             "stato": self.state.as_str(),
             "totale": self.total,
+            "arrivati": self.received.len(),
             "fatte": self.processed,
             "nomi": self.names,
             "doppioni": self.duplicates,
@@ -238,6 +247,7 @@ impl LegacySession {
                     done: r.fatto,
                     sha256: None,
                     publishing: None,
+                    publishing_size: None,
                 },
             );
         }
@@ -267,6 +277,7 @@ impl LegacySession {
             renamed: self.rinominata,
             resumed: state == State::Queued,
             finished: None,
+            kept: None,
         })
     }
 }

@@ -19,6 +19,9 @@ services:
       # - VIDEO_ACCELERATION=software   # auto | qsv | vaapi | software — switch only after docs/BENCHMARK.md
       # - MAX_CONVERSIONS=1             # photos + videos converting at the same time
       # - UPLOAD_PARALLEL=3             # files the page sends in parallel
+      # - VIDEO_PIPELINE=hybrid         # hybrid | gpu — gpu only after the colour check in docs/BENCHMARK.md
+      # - VIDEO_THREADS=0               # x264 threads, 0 = automatic
+      # - GIORNI_NON_ARCHIVIATI=30      # days originals that could not be archived are kept
     volumes:
       - /volume3/docker/archivio-foto/in-arrivo:/in-arrivo
       - /volume1/Archivio/Foto:/foto

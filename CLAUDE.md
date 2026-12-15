@@ -1,8 +1,8 @@
 # Rules for this repository (Archivio Foto)
 
 Archivio Foto is our own app (Matteo's and Claude's) running on Matteo's NAS (UGREEN DXP2800, UGOS, Intel N100,
-8 GB RAM). The NAS installs `ghcr.io/matteolik/archivio-foto:latest` automatically (Diun + Telegram bot, `AUTO`),
-so **whatever reaches `main` reaches the real photos**. The image ships `/usr/local/bin/python`, a shim that only
+8 GB RAM). Diun announces every new `ghcr.io/matteolik/archivio-foto:latest` on Telegram and Matteo installs it with one tap
+(TheoBot, since 15/12/2026; no automatic updates), so **whatever reaches `main` reaches the real photos**. The image ships `/usr/local/bin/python`, a shim that only
 answers the 1.x compose healthcheck (`scripts/python-healthcheck-compat`); the NAS compose dropped that block on 15/12/2026, the shim stays for older composes.
 
 ## Language (about 90% English, 10% Italian)
@@ -37,7 +37,9 @@ answers the 1.x compose healthcheck (`scripts/python-healthcheck-compat`); the N
   `/api/ultimi`), `upload.rs` (chunked resumable `PUT/GET /api/foto/{id}/{n}`), `health.rs` (page, icon, manifest,
   `/salute`). Responses must stay byte-compatible in meaning with 1.5.0.
 - `src/worker.rs` one session at a time: classify → date → SHA-256 → sort → prepare folder → convert (bounded by
-  `MAX_CONVERSIONS`, `IMAGE_WORKERS`, `VIDEO_WORKERS`) → publish strictly in order, numbering at publish time.
+  `MAX_CONVERSIONS`, `IMAGE_WORKERS`, `VIDEO_WORKERS`) → check the output → publish strictly in order, numbering at
+  publish time. **Originals are never deleted unless archived or duplicate**: anything else ends up in
+  `/in-arrivo/non-archiviati/` (expires after `GIORNI_NON_ARCHIVIATI`).
 - `src/media/` external tools only, as low-priority processes: `image.rs` (libvips), `raw.rs` (LibRaw `dcraw_emu` +
   ExifTool), `video.rs` (FFprobe JSON, remux/HW/software plans, FFmpeg), `metadata.rs` (EXIF via kamadak-exif),
   `process.rs` (spawn, cancel, timeout).

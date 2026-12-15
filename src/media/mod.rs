@@ -115,3 +115,60 @@ pub async fn classify(path: &Path, cancel: &CancellationToken) -> Kind {
         }
     }
 }
+
+/// Checks a photo before it is published. A copied JPEG must be as long as the original; a
+/// converted one must start and end like a complete JPEG (a truncated write fails here) and must not
+/// carry an orientation other than "upright" (the pixels are already rotated).
+pub fn check_photo(converted: &Path, original: &Path, copied: bool) -> Result<(), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = std::fs::metadata(converted)
+        .map(|m| m.len())
+        .map_err(|e| format!("foto convertita illeggibile: {e}"))?;
+    if copied {
+        let original_len = std::fs::metadata(original).map(|m| m.len()).unwrap_or(0);
+        return if len == original_len && len > 0 {
+            Ok(())
+        } else {
+            Err("copia della foto incompleta".into())
+        };
+    }
+    let mut f = std::fs::File::open(converted).map_err(|e| e.to_string())?;
+    let mut head = [0u8; 2];
+    let mut tail = [0u8; 2];
+    let complete = len >= 4
+        && f.read_exact(&mut head).is_ok()
+        && f.seek(SeekFrom::End(-2)).is_ok()
+        && f.read_exact(&mut tail).is_ok()
+        && head == [0xFF, 0xD8]
+        && tail == [0xFF, 0xD9];
+    if !complete {
+        return Err("foto convertita incompleta".into());
+    }
+    if metadata::read(converted).orientation > 1 {
+        return Err("foto convertita con orientamento sbagliato".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::check_photo;
+
+    #[test]
+    fn photo_checks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let good = dir.path().join("ok.jpg");
+        std::fs::write(&good, [0xFF, 0xD8, 0x00, 0x00, 0xFF, 0xD9]).expect("write");
+        assert!(check_photo(&good, &good, false).is_ok());
+        let cut = dir.path().join("cut.jpg");
+        std::fs::write(&cut, [0xFF, 0xD8, 0x00, 0x00, 0x12, 0x34]).expect("write");
+        assert!(check_photo(&cut, &cut, false).is_err());
+        let original = dir.path().join("orig.jpg");
+        std::fs::write(&original, [1u8; 10]).expect("write");
+        let copy = dir.path().join("copy.jpg");
+        std::fs::write(&copy, [1u8; 9]).expect("write");
+        assert!(check_photo(&copy, &original, true).is_err());
+        std::fs::write(&copy, [1u8; 10]).expect("write");
+        assert!(check_photo(&copy, &original, true).is_ok());
+    }
+}

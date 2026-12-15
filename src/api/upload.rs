@@ -222,6 +222,7 @@ pub async fn chunk(
                     done: false,
                     sha256: None,
                     publishing: None,
+                    publishing_size: None,
                 },
             );
             s.received.len()

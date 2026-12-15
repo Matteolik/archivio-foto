@@ -62,12 +62,49 @@ async fn shutdown_signal(cancel: CancellationToken) {
     cancel.cancel();
 }
 
-/// Removes abandoned uploads after 12 hours and forgets finished sessions kept in memory.
+fn has_files(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir)
+        .map(|d| d.flatten().any(|e| e.path().is_file()))
+        .unwrap_or(false)
+}
+
+/// Kept originals older than `GIORNI_NON_ARCHIVIATI` are deleted (one folder per upload).
+fn expire_kept(cfg: &Config) {
+    let limit = Duration::from_secs(u64::from(cfg.kept_days) * 86_400);
+    let Ok(entries) = std::fs::read_dir(cfg.kept_dir()) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > limit);
+        if old && e.path().is_dir() {
+            match std::fs::remove_dir_all(e.path()) {
+                Ok(()) => {
+                    tracing::info!(folder = %e.path().display(), "kept originals expired and deleted")
+                }
+                Err(err) => {
+                    tracing::warn!(folder = %e.path().display(), error = %err, "could not delete kept originals")
+                }
+            }
+        }
+    }
+}
+
+/// Removes abandoned uploads after 12 hours, forgets finished sessions kept in memory and deletes
+/// kept originals past their time.
 async fn cleanup(app: Arc<App>) {
     loop {
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(3600)) => {}
             _ = app.cancel.cancelled() => return,
+        }
+        {
+            let cfg = app.cfg.clone();
+            let _ = tokio::task::spawn_blocking(move || expire_kept(&cfg)).await;
         }
         let limit = session::now_secs() - 12.0 * 3600.0;
         let old: Vec<(String, State)> = app
@@ -80,7 +117,10 @@ async fn cleanup(app: Arc<App>) {
             .map(|s| (s.id.clone(), s.state))
             .collect();
         for (id, state) in old {
-            let _ = tokio::fs::remove_dir_all(app.cfg.upload_dir.join(&id)).await;
+            let dir = app.cfg.upload_dir.join(&id);
+            if state == State::Uploading || !has_files(&dir) {
+                let _ = tokio::fs::remove_dir_all(&dir).await;
+            }
             app.sessions().remove(&id);
             if state == State::Uploading {
                 let db = app.db.clone();
@@ -131,7 +171,21 @@ async fn serve() -> anyhow::Result<()> {
     for entry in std::fs::read_dir(&cfg.upload_dir)?.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if api::is_session_id(&name) && entry.path().is_dir() && !sessions.contains_key(&name) {
-            let _ = std::fs::remove_dir_all(entry.path());
+            // Complete files (not `.part`) are originals: keep them instead of deleting them.
+            let dest = cfg.kept_dir().join(format!("recuperati - {name}"));
+            let mut keep_dir = false;
+            for f in std::fs::read_dir(entry.path())?.flatten() {
+                let fname = f.file_name().to_string_lossy().to_string();
+                if f.path().is_file() && !fname.ends_with(".part") {
+                    if let Err(e) = archive::storage::keep_original(&f.path(), &dest, &fname) {
+                        tracing::error!(file = %f.path().display(), error = %e, "could not keep original");
+                        keep_dir = true;
+                    }
+                }
+            }
+            if !keep_dir {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
         }
     }
 
@@ -149,6 +203,7 @@ async fn serve() -> anyhow::Result<()> {
         writing: Mutex::new(HashSet::new()),
         queue: tx,
         encoder: RwLock::new(Encoder::Software),
+        gpu_pipeline: std::sync::atomic::AtomicBool::new(false),
         cancel: cancel.clone(),
         index_html,
         save_lock: tokio::sync::Mutex::new(()),
@@ -168,6 +223,18 @@ async fn serve() -> anyhow::Result<()> {
                 *e = enc;
             }
             tracing::info!(encoder = enc.name(), "video encoder");
+            if app.cfg.video_pipeline == config::Pipeline::Gpu {
+                let ok = enc != Encoder::Software && video::gpu_pipeline_works(&app.cfg, enc).await;
+                app.gpu_pipeline
+                    .store(ok, std::sync::atomic::Ordering::Relaxed);
+                if ok {
+                    tracing::info!("video pipeline: GPU (decode, tone mapping, resize and encode)");
+                } else {
+                    tracing::warn!(
+                        "video pipeline: GPU requested but not usable here, hybrid instead"
+                    );
+                }
+            }
         });
     }
 

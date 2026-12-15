@@ -459,6 +459,14 @@ async fn archives_every_format_in_order_and_skips_duplicates() {
         ),
         "{msg}"
     );
+    // The two originals that could not be archived are kept, with their names, not deleted.
+    assert!(msg.contains("📁 2 originali non archiviati"), "{msg}");
+    let kept = dir
+        .path()
+        .join("arrivo/non-archiviati")
+        .join(format!("Budapest - {id}"));
+    assert_eq!(listing(&kept), ["g_rotta.heic", "h_testo.txt"]);
+    assert!(!dir.path().join("arrivo").join(&id).exists());
     let folder = s.photos().join("Budapest");
     let files = listing(&folder);
     assert_eq!(files.len(), 10, "{files:?}");
@@ -718,4 +726,32 @@ async fn telegram_message_is_sent_without_leaking_the_token() {
         ),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn copy_of_a_failed_file_is_not_skipped_as_duplicate() {
+    if !tools_available() {
+        eprintln!("media tools missing: test skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let s = Server::start(dir.path(), &[]);
+    // Same unreadable content twice, plus one good photo.
+    let names = ["g_rotta.heic", "g_rotta.heic", "a_jpeg_orient6.jpg"];
+    let (_, r) = new_session(&s, "Copie", "nuova", names.len()).await;
+    let id = r["id"].as_str().expect("id").to_string();
+    for (i, n) in names.iter().enumerate() {
+        upload(&s, &id, i, &fixture(n), 1 << 20).await;
+    }
+    let st = archive_and_wait(&s, &id).await;
+    let msg = st["messaggio"].as_str().unwrap_or("");
+    // Before 2.0.3 the second copy counted as a duplicate of the first, which was never archived.
+    assert!(!msg.contains("già presenti"), "{msg}");
+    assert!(msg.contains("⚠️ 2 non archiviati"), "{msg}");
+    assert_eq!(listing(&s.photos().join("Copie")), ["Copie_001.jpg"]);
+    let kept = dir
+        .path()
+        .join("arrivo/non-archiviati")
+        .join(format!("Copie - {id}"));
+    assert_eq!(listing(&kept), ["g_rotta (2).heic", "g_rotta.heic"]);
 }

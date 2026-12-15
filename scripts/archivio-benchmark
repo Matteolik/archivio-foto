@@ -1,19 +1,45 @@
 #!/bin/sh
 # Video benchmark for the NAS (installed in the image as `archivio-benchmark`).
-# Encodes one video with software x264 and, if available, Intel Quick Sync and VAAPI, using the same
-# filters as the app, then prints time, size and SSIM against the software result.
-# Usage (inside the container): archivio-benchmark /in-arrivo/test.mov
+# 1. Speed and size: the app's three ways to convert one video
+#    - software: everything on the CPU (x264)
+#    - hybrid:   CPU decode and filters, Quick Sync encode (VIDEO_PIPELINE=hybrid)
+#    - gpu:      decode, tone mapping (OpenCL), resize and encode on the GPU (VIDEO_PIPELINE=gpu)
+# 2. Colours (HDR videos only): CPU tone mapping (zscale + hable) against GPU tone mapping
+#    (tonemap_opencl), both encoded with x264 CRF 12 so that SSIM measures the tone mapping and not the
+#    compression, plus a side-by-side video next to the source to judge skin, sky and highlights.
+# Usage (inside the container): archivio-benchmark /foto/Prova/IMG_1234.MOV
 set -u
 SRC="${1:?usage: archivio-benchmark <video>}"
 DEV="${VIDEO_DEVICE:-/dev/dri/renderD128}"
 MAX="${VIDEO_MAX_LATO:-1920}"
 OUT="$(mktemp -d /tmp/bench.XXXXXX)"
+trap 'rm -rf "$OUT"' EXIT
 HDR=$(ffprobe -v error -select_streams v:0 -show_entries stream=color_transfer -of csv=p=0 "$SRC" | grep -cE 'arib-std-b67|smpte2084')
+ROT=$(ffprobe -v error -select_streams v:0 -show_entries stream_side_data=rotation -of csv=p=0 "$SRC" | head -1)
+W=$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$SRC")
+H=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$SRC")
+
+# CPU chain, identical to the app.
 CHAIN=""
 [ "$MAX" -gt 0 ] && CHAIN="scale=w='min(iw,$MAX)':h='min(ih,$MAX)':force_original_aspect_ratio=decrease:force_divisible_by=2,"
-[ "$HDR" -gt 0 ] && CHAIN="${CHAIN}zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,"
+CPU_TM="zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
+[ "$HDR" -gt 0 ] && CHAIN="${CHAIN}${CPU_TM},"
 TAIL="scale=trunc(iw/2)*2:trunc(ih/2)*2"
 SET="setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+
+# GPU chain, identical to the app: rotation, OpenCL tone mapping, scale_vaapi.
+case "${ROT%%.*}" in
+  -90|270) TR="transpose_vaapi=dir=clock,"; T=$W; W=$H; H=$T ;;
+  90|-270) TR="transpose_vaapi=dir=cclock,"; T=$W; W=$H; H=$T ;;
+  180|-180) TR="transpose_vaapi=dir=reversal," ;;
+  *) TR="" ;;
+esac
+if [ "$MAX" -gt 0 ] && [ "$W" -gt "$MAX" -o "$H" -gt "$MAX" ]; then
+  if [ "$W" -ge "$H" ]; then OW=$MAX; OH=$(( (H * MAX / W + 1) / 2 * 2 )); else OH=$MAX; OW=$(( (W * MAX / H + 1) / 2 * 2 )); fi
+else OW=$(( (W + 1) / 2 * 2 )); OH=$(( (H + 1) / 2 * 2 )); fi
+GPU_TM="hwmap=derive_device=opencl,tonemap_opencl=tonemap=hable:desat=0:t=bt709:m=bt709:p=bt709:r=tv:format=nv12,hwmap=derive_device=vaapi:reverse=1,"
+[ "$HDR" -gt 0 ] || GPU_TM=""
+GPU_IN="-init_hw_device vaapi=va:$DEV -init_hw_device qsv=qs@va -init_hw_device opencl=ocl@va -filter_hw_device ocl -hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi -noautorotate"
 
 run() { # name, ffmpeg args...
   name="$1"; shift
@@ -21,29 +47,49 @@ run() { # name, ffmpeg args...
   if nice -n 10 ffmpeg -hide_banner -nostdin -loglevel error -y "$@" "$OUT/$name.mp4"; then
     end=$(date +%s.%N)
     size=$(stat -c %s "$OUT/$name.mp4")
-    echo "$name: $(awk "BEGIN{printf \"%.1f\", $end-$start}") s, $(awk "BEGIN{printf \"%.1f\", $size/1048576}") MB"
+    echo "  $name: $(awk "BEGIN{printf \"%.1f\", $end-$start}") s, $(awk "BEGIN{printf \"%.1f\", $size/1048576}") MB"
   else
-    echo "$name: not available"
+    echo "  $name: not available"
     rm -f "$OUT/$name.mp4"
   fi
 }
+ssim() { ffmpeg -hide_banner -nostdin -i "$1" -i "$2" -lavfi ssim -f null - 2>&1 | grep -oE 'All:[0-9.]+' | tail -1 | cut -d: -f2; }
 
-echo "Source: $SRC (HDR: $([ "$HDR" -gt 0 ] && echo yes || echo no), max side $MAX)"
+echo "Source: $SRC (${W}x${H}, HDR: $([ "$HDR" -gt 0 ] && echo yes || echo no), rotation: ${ROT:-0}, max side $MAX)"
+echo "1. Speed and size"
 run software -i "$SRC" -map 0:v:0 -vf "${CHAIN}${TAIL},format=yuv420p,$SET" \
   -c:v libx264 -preset "${VIDEO_PRESET:-veryfast}" -crf "${VIDEO_CRF:-20}" -profile:v high -an
 if [ -e "$DEV" ]; then
-  run qsv -init_hw_device "qsv=hw:$DEV" -filter_hw_device hw -i "$SRC" -map 0:v:0 \
+  run hybrid -init_hw_device "qsv=hw:$DEV" -filter_hw_device hw -i "$SRC" -map 0:v:0 \
     -vf "${CHAIN}${TAIL},format=nv12,$SET,hwupload=extra_hw_frames=64" \
     -c:v h264_qsv -profile:v high -preset medium -global_quality "${VIDEO_QSV_QUALITY:-22}" -an
-  run vaapi -vaapi_device "$DEV" -i "$SRC" -map 0:v:0 \
-    -vf "${CHAIN}${TAIL},format=nv12,$SET,hwupload" \
-    -c:v h264_vaapi -profile:v high -rc_mode CQP -qp "${VIDEO_VAAPI_QP:-22}" -an
+  # shellcheck disable=SC2086
+  run gpu $GPU_IN -i "$SRC" -map 0:v:0 \
+    -vf "${TR}${GPU_TM}scale_vaapi=w=$OW:h=$OH:format=nv12,hwmap=derive_device=qsv,format=qsv" \
+    -c:v h264_qsv -profile:v high -preset medium -global_quality "${VIDEO_QSV_QUALITY:-22}" \
+    -color_primaries bt709 -color_trc bt709 -colorspace bt709 -an
+  for m in hybrid gpu; do
+    [ -f "$OUT/$m.mp4" ] && [ -f "$OUT/software.mp4" ] && \
+      echo "  $m vs software: SSIM $(ssim "$OUT/$m.mp4" "$OUT/software.mp4") (1.0 = identical; above 0.98 looks the same)"
+  done
 else
-  echo "No $DEV in the container: hardware encoders not tested (see docs/GUIDA-NAS.md)."
+  echo "  No $DEV in the container: GPU not tested (see docs/GUIDA-NAS.md)."
+  exit 0
 fi
-for hw in qsv vaapi; do
-  [ -f "$OUT/$hw.mp4" ] || continue
-  ssim=$(ffmpeg -hide_banner -nostdin -i "$OUT/$hw.mp4" -i "$OUT/software.mp4" -lavfi ssim -f null - 2>&1 | grep -oE 'All:[0-9.]+' | tail -1)
-  echo "$hw vs software: SSIM ${ssim#All:} (1.0 = identical; above 0.98 is visually the same)"
-done
-rm -rf "$OUT"
+
+[ "$HDR" -gt 0 ] || { echo "2. Colours: not an HDR video, nothing to compare."; exit 0; }
+echo "2. Colours: CPU tone mapping (A) against GPU tone mapping (B), both x264 CRF 12"
+run A -i "$SRC" -map 0:v:0 -vf "${CHAIN}${TAIL},format=yuv420p,$SET" -c:v libx264 -preset veryfast -crf 12 -an
+# shellcheck disable=SC2086
+run B $GPU_IN -i "$SRC" -map 0:v:0 \
+  -vf "${TR}${GPU_TM}scale_vaapi=w=$OW:h=$OH:format=nv12,hwdownload,format=nv12,$SET" \
+  -c:v libx264 -preset veryfast -crf 12 -an
+if [ -f "$OUT/A.mp4" ] && [ -f "$OUT/B.mp4" ]; then
+  echo "  A vs B: SSIM $(ssim "$OUT/A.mp4" "$OUT/B.mp4") (how similar, not which one is right)"
+  SIDE="$(dirname "$SRC")/confronto-$(basename "${SRC%.*}").mp4"
+  if ffmpeg -hide_banner -nostdin -loglevel error -y -i "$OUT/A.mp4" -i "$OUT/B.mp4" \
+      -filter_complex "[0:v][1:v]hstack" -c:v libx264 -preset veryfast -crf 18 "$SIDE"; then
+    echo "  Side by side (left CPU, right GPU): $SIDE"
+    echo "  Look at skin, sky and highlights, comparing with the same video played on the iPhone."
+  fi
+fi

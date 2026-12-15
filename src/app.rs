@@ -19,6 +19,8 @@ pub struct App {
     pub queue: mpsc::UnboundedSender<String>,
     pub telegram: Telegram,
     pub encoder: RwLock<Encoder>,
+    /// The full GPU pipeline (`VIDEO_PIPELINE=gpu`) passed its startup test.
+    pub gpu_pipeline: std::sync::atomic::AtomicBool,
     pub image_slots: Semaphore,
     pub video_slots: Semaphore,
     /// Global limit across photos and videos (memory budget).
@@ -37,6 +39,10 @@ impl App {
 
     pub fn writing(&self) -> MutexGuard<'_, HashSet<(String, u32)>> {
         self.writing.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn gpu_pipeline(&self) -> bool {
+        self.gpu_pipeline.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn encoder(&self) -> Encoder {
