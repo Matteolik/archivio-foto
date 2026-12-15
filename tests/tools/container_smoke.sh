@@ -20,6 +20,9 @@ for _ in $(seq 1 60); do
 done
 [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME")" = "healthy" ] || { docker logs "$NAME"; exit 1; }
 curl -fs http://127.0.0.1:18077/ | grep -q "Archivio foto $VERSION" || { echo "wrong version on the page"; exit 1; }
+# The healthcheck written in 1.x compose files must keep passing.
+docker exec "$NAME" python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/salute', timeout=5)" ||
+  { echo "1.x compose healthcheck fails"; exit 1; }
 
 mem() { docker stats --no-stream --format '{{.MemUsage}}' "$NAME" | cut -d/ -f1 | tr -d ' '; }
 IDLE="$(mem)"

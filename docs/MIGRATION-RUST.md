@@ -1,6 +1,6 @@
-# Migration from Python (1.5.0) to Rust (1.6.0)
+# Migration from Python (1.5.0) to Rust (2.0.0)
 
-This document records what changed, why, what was measured and what is still open. The step-by-step NAS procedure
+Version 2.0.0 (the major number marks the rewrite). This document records what changed, why, what was measured and what is still open. The step-by-step NAS procedure
 for Matteo is in Italian in [`GUIDA-NAS.md`](GUIDA-NAS.md); hardware video benchmarks in [`BENCHMARK.md`](BENCHMARK.md).
 
 ## Decisions
@@ -75,7 +75,7 @@ Measured, not estimated. "RAM" is the sum of the server and its child processes 
 
 ### This development machine (2 cores, x86-64, not the NAS)
 
-| | 1.5.0 Python | 1.6.0 Rust |
+| | 1.5.0 Python | 2.0.0 Rust |
 |---|---|---|
 | RAM idle | 37.8 MB | 8.5 MB |
 | RAM after a job | 50–65 MB | 14–18 MB |
@@ -96,7 +96,7 @@ Upload speed is limited by the network, not the server (both stream to disk); no
 Same 9 fixtures (JPEG, 2 HEIC, PNG, GIF, WebP, DNG, 1080p HDR HEVC video, H.264 clip), measured by
 `tests/tools/container_smoke.sh` with `docker stats` (run 49428270408):
 
-| | 1.5.0 Python | 1.6.0 Rust |
+| | 1.5.0 Python | 2.0.0 Rust |
 |---|---|---|
 | Image size | 150 MB | 274 MB |
 | RAM idle (`docker stats`) | 25.6 MiB | 2.1 MiB |

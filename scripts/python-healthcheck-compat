@@ -1,0 +1,9 @@
+#!/bin/sh
+# Compatibility shim, installed as /usr/local/bin/python (there is no Python in the image).
+# Compose files written for 1.x run this healthcheck:
+#   python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/salute', timeout=5)"
+# so it keeps working after the update. Anything else is refused.
+case "$*" in
+  *"/salute"*) exec /usr/local/bin/archivio-foto health ;;
+  *) echo "python is not available in this image (only the 1.x healthcheck is supported)" >&2; exit 127 ;;
+esac

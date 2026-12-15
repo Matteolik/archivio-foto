@@ -1,7 +1,7 @@
 # Archivio Foto – on the NAS: /volume3/docker/archivio-foto/docker-compose.yaml (UGOS → Docker → Progetti)
 # The code is inside the image (built by GitHub): no other files are needed on the NAS.
 # Telegram token and chat ID are written ONLY here on the NAS, never in the repository.
-# No healthcheck here: the image has its own (works with 1.5.0 Python and 1.6.0 Rust alike).
+# No healthcheck here: the image has its own (works with 1.5.0 Python and 2.0.0 Rust alike).
 services:
   archivio-foto:
     image: ghcr.io/matteolik/archivio-foto:latest
@@ -15,7 +15,7 @@ services:
       - VIDEO_MAX_LATO=1920   # videos at most Full HD (compatible with everything); 0 = original resolution
       - TELEGRAM_TOKEN=INCOLLA_TOKEN_BOT
       - TELEGRAM_CHAT_ID=INCOLLA_CHAT_ID
-      # Optional (1.6.0+), defaults shown:
+      # Optional (2.0.0+), defaults shown:
       # - VIDEO_ACCELERATION=software   # auto | qsv | vaapi | software — switch only after docs/BENCHMARK.md
       # - MAX_CONVERSIONS=1             # photos + videos converting at the same time
       # - UPLOAD_PARALLEL=3             # files the page sends in parallel

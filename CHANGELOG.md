@@ -1,22 +1,22 @@
 # Changelog
 
-All versions of Archivio Foto. Numbering `1.MINOR.PATCH`: we stay on **1** while the app is this app;
-**minor** for new features, **patch** for fixes. When an update needs a manual step on the NAS (compose,
-folders) the version has an **Action required on the NAS** section.
+All versions of Archivio Foto. Numbering `MAJOR.MINOR.PATCH`: **major** for a rewrite or a change that needs
+a manual step on the NAS, **minor** for new features, **patch** for fixes (Matteo's choice: 1.x for the Python
+app, 2.x from the Rust rewrite). When an update needs or suggests a manual step on the NAS (compose, folders)
+the version has an **Action on the NAS** section.
 On every publish, GitHub Actions reads the first version below and creates the tag `vX.Y.Z`, the Release
 and the image `ghcr.io/matteolik/archivio-foto:X.Y.Z` (and `:latest`). Releases exist from 1.5.0; older
 versions are described only here. Each version has a one-line Italian summary (`In breve`).
 
-## [1.6.0] – 2026-12-15
+## [2.0.0] – 2026-12-15
 
-> In breve: il programma sul NAS è stato riscritto in Rust. Pagina, nomi dei file, ordine, messaggi
+> In breve: versione 2: il programma sul NAS è stato riscritto in Rust. Pagina, nomi dei file, ordine, messaggi
 > Telegram e archivi restano uguali; usa molta meno RAM da fermo e riprende tutto dopo un riavvio.
 
-### Action required on the NAS
-- **Before** this version reaches the NAS: remove the `healthcheck:` block from the compose file (the new
-  `docker-compose.esempio.yaml` has none). The old one calls `python`, which is no longer in the image, so the
-  container would look unhealthy and the bot would roll back. The image has its own healthcheck, which also
-  works with 1.5.0. Step-by-step guide in Italian: `docs/GUIDA-NAS.md`.
+### Action on the NAS (optional, any time)
+- The compose `healthcheck:` block written for 1.x (`python -c …`) keeps working through a small compatibility
+  shim, so no step is required before the update. It can be removed whenever convenient: the image has its own
+  healthcheck (`docker-compose.esempio.yaml` has none). Step-by-step guide in Italian: `docs/GUIDA-NAS.md`.
 
 ### Changed
 - Backend rewritten from Python to Rust (Axum/Tokio). Same API, same JSON fields and status codes, same page.

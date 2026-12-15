@@ -1,24 +1,38 @@
-# Guida NAS: passaggio ad Archivio foto 1.6.0 (versione in Rust)
+# Guida NAS: passaggio ad Archivio foto 2.0.0 (versione in Rust)
 
 Questa guida è per Matteo. Per te non cambia niente nell'uso: stessa pagina, stessi nomi dei file, stessi messaggi
 su Telegram. Cambia il programma che lavora sul NAS: usa meno memoria quando è fermo e regge meglio i riavvii.
 
-Il passaggio è in tre momenti:
-1. **prima**: una piccola modifica al compose;
-2. **il passaggio**: lo fa Claude, dopo il tuo ok, e il NAS si aggiorna da solo;
-3. **dopo**: qualche controllo.
+Il passaggio non richiede niente da parte tua: il NAS installa la 2.0.0 da solo. Dopo ci sono qualche controllo
+e una piccola pulizia facoltativa. Se qualcosa non va, c'è un modo semplice per tornare indietro (in fondo).
 
-Se qualcosa non va, c'è un modo semplice per tornare indietro (in fondo).
+## 1. Prima: niente
 
-## 1. Prima: togliere il controllo di salute dal compose
+Il compose di oggi contiene un blocco `healthcheck:` che chiama `python`. Nella versione nuova Python non c'è, ma
+l'immagine contiene un piccolo adattatore che risponde a quel controllo: il bot vede l'app verde e non torna
+indietro. Puoi togliere il blocco più avanti, con calma (sezione «Pulizia»).
 
-Oggi il compose di Archivio foto contiene un blocco `healthcheck:` che usa Python. La nuova versione non contiene
-più Python: con quel blocco il NAS penserebbe che l'app non funzioni e il bot tornerebbe indietro dopo 3 minuti.
-La nuova immagine ha già il suo controllo, e funziona anche con la versione di oggi: per questo il blocco si può
-togliere subito, senza rischi.
+## 2. Il passaggio
 
-1. UGOS → **Docker** → **Progetti** → **archivio-foto** → apri il compose (**Modifica**).
-2. Cancella queste righe, dalla riga `healthcheck:` fino a `start_period: 60s` compresa:
+Con il tuo ok Claude unisce la versione nuova e GitHub pubblica la **2.0.0**. Il NAS la installa da solo al controllo
+delle 6:00, oppure subito con `/aggiorna` su Telegram. Al primo avvio la nuova versione importa da sola i dati di
+oggi (archivi recenti, impronte dei doppioni, invii lasciati a metà): non cancella niente.
+
+Conviene farlo quando non stai inviando foto.
+
+## 3. Dopo: cosa controllare
+
+1. In fondo alla pagina c'è scritto **Archivio foto 2.0.0**.
+2. "Ultimi archivi" mostra gli stessi archivi di prima.
+3. Kuma è verde.
+4. Prova con 2–3 foto e un video in una cartella di prova (per esempio "Prova 2.0"): arriva il messaggio su Telegram
+   e i file sono in `Archivio/Foto/Prova 2.0`. Poi la cartella si può cancellare.
+5. Facoltativo: in Beszel la memoria di `archivio-foto` da fermo dovrebbe essere sui 10 MB (prima circa 40).
+
+## Pulizia (facoltativa, quando vuoi)
+
+1. UGOS → **Docker** → **Progetti** → **archivio-foto** → **Modifica**.
+2. Cancella le righe dalla riga `healthcheck:` fino a `start_period: 60s` compresa:
    ```yaml
        healthcheck:
          test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/salute', timeout=5)"]
@@ -27,27 +41,7 @@ togliere subito, senza rischi.
          retries: 3
          start_period: 60s
    ```
-3. Salva e **ricrea** il Progetto.
-4. Controlla: dopo un minuto Kuma è verde e in UGOS il container risulta "healthy" (o "in salute").
-
-Il resto del compose non cambia: stesse cartelle, stesso token e chat ID, stessa porta.
-
-## 2. Il passaggio
-
-Quando mi dai l'ok, unisco la versione nuova e GitHub pubblica la **1.6.0**. Il NAS la installa da solo al controllo
-delle 6:00, oppure subito con `/aggiorna` su Telegram. Al primo avvio la nuova versione importa da sola i dati di
-oggi (archivi recenti, impronte dei doppioni, invii lasciati a metà): non cancella niente.
-
-Conviene farlo quando non stai inviando foto.
-
-## 3. Dopo: cosa controllare
-
-1. In fondo alla pagina c'è scritto **Archivio foto 1.6.0**.
-2. "Ultimi archivi" mostra gli stessi archivi di prima.
-3. Kuma è verde.
-4. Prova con 2–3 foto e un video in una cartella di prova (per esempio "Prova 1.6"): arriva il messaggio su Telegram
-   e i file sono in `Archivio/Foto/Prova 1.6`. Poi la cartella si può cancellare.
-5. Facoltativo: in Beszel la memoria di `archivio-foto` da fermo dovrebbe essere sui 10 MB (prima circa 40).
+3. Salva e **ricrea** il Progetto. Dopo un minuto Kuma è verde e il container risulta "healthy".
 
 ## Tornare indietro (se qualcosa non va)
 
@@ -67,7 +61,7 @@ precedente.
 ## Prova di Quick Sync (facoltativa, più avanti)
 
 Il processore del NAS (Intel N100) ha un acceleratore video, Quick Sync, che può convertire i video più in fretta e
-con meno lavoro per il processore. La 1.6.0 lo sa usare ma **è spento**: prima va provato sul tuo NAS, perché a volte
+con meno lavoro per il processore. La 2.0.0 lo sa usare ma **è spento**: prima va provato sul tuo NAS, perché a volte
 la qualità è un po' più bassa a parità di dimensione del file.
 
 La prova si fa con un secondo container separato, che non tocca il tuo archivio:
