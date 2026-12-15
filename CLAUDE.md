@@ -1,12 +1,59 @@
-# Regole per questo repository (Archivio foto)
+# Rules for this repository (Archivio Foto)
 
-- Si scrive in italiano: codice, commenti, messaggi, changelog.
-- **Ogni modifica pubblicata è una versione** (scelta dell'utente): nello stesso commit aggiungere in cima a
-  `CHANGELOG.md` una sezione `## [X.Y.Z] – AAAA-MM-GG` (si resta alla 1: minore = novità, correzione = errori;
-  se serve un intervento a mano sul NAS, sezione «Da fare sul NAS»), poi push su `main`.
-  GitHub Actions legge la versione dal changelog e crea immagine `:X.Y.Z` + `:latest`, tag `vX.Y.Z` e Release
-  con quelle note (automatismo approvato dall'utente il 14/12/2026). Se la versione esiste già si ferma.
-  I tag non si creano da qui: il push dei tag da Claude è rifiutato.
-- Nessuna credenziale nel repository: token e chat ID Telegram stanno solo nel compose sul NAS.
-- Prima di pubblicare: provare in locale (server con `CARTELLA_FOTO`/`CARTELLA_ARRIVO`/`PORTA` e pagina con Playwright).
-- Scheda del progetto (fuori da qui): `claude/progetti/archivio-foto.md` nel Project "Self Hosting", più una riga in `claude/registro.md`.
+Archivio Foto is our own app (Matteo's and Claude's) running on Matteo's NAS (UGREEN DXP2800, UGOS, Intel N100,
+8 GB RAM). The NAS installs `ghcr.io/matteolik/archivio-foto:latest` automatically (Diun + Telegram bot, `AUTO`),
+so **whatever reaches `main` reaches the real photos**.
+
+## Language (about 90% English, 10% Italian)
+- **English:** code, identifiers, comments, logs, commits, PRs, `README.md`, this file, technical docs, workflows,
+  `CHANGELOG.md` entries.
+- **Italian, only where it helps Matteo understand or use the app:** everything the user sees (web page, Telegram
+  messages), the `> In breve: …` line under each changelog version, `docs/GUIDA-NAS.md`.
+- **Must stay Italian (contract with the NAS and with pages already open on iPhones):** API paths, JSON field names,
+  headers `X-Nome-File` / `X-Ultima-Modifica`, environment variables (`QUALITA_JPEG`, `VIDEO_MAX_LATO`, `MAX_FILE_MB`,
+  `MAX_FOTO`, `MIN_LIBERO_GB`, `CARTELLA_FOTO`, `CARTELLA_ARRIVO`, `PORTA`, `VERSIONE`, `TELEGRAM_*`), volume paths
+  `/foto` and `/in-arrivo`, the on-disk JSON in `/in-arrivo`, the JavaScript in `static/index.html`.
+
+## Versions and publishing (Matteo's choice)
+- **Every published change is a version.** In the same commit add at the top of `CHANGELOG.md` a section
+  `## [X.Y.Z] – YYYY-MM-DD` with a `> In breve:` line. We stay on 1.x: minor = features, patch = fixes; if a manual
+  step is needed on the NAS, add an "Action required on the NAS" section. Then push to `main`.
+- GitHub Actions (`immagine.yml`) reads the version from the changelog, runs all checks and a container test, and
+  publishes `:X.Y.Z` + `:latest`, the tag `vX.Y.Z` and the Release (automation approved by Matteo on 14/12/2026).
+  If the version already exists it stops. Tags are never created from here (pushing tags from Claude is refused).
+- Bigger work happens on a branch (preview image `:rust` from `rust-preview.yml`, never `:latest`), merged only
+  with Matteo's OK.
+- Dependabot only opens PRs: never auto-merge; updates reach `main` only with tests and a new version.
+- No credentials anywhere: Telegram token and chat ID exist only in the compose file on the NAS.
+
+## Architecture
+- `src/main.rs` startup (config, SQLite + import of 1.5.0 JSON, resume, worker, cleanup, graceful SIGTERM),
+  `archivio-foto health` subcommand for the Docker healthcheck.
+- `src/api/` HTTP (Axum): `sessions.rs` (`/api/controlla`, `/api/sessione`, `/api/archivia`, `/api/stato`,
+  `/api/ultimi`), `upload.rs` (chunked resumable `PUT/GET /api/foto/{id}/{n}`), `health.rs` (page, icon, manifest,
+  `/salute`). Responses must stay byte-compatible in meaning with 1.5.0.
+- `src/worker.rs` one session at a time: classify → date → SHA-256 → sort → prepare folder → convert (bounded by
+  `MAX_CONVERSIONS`, `IMAGE_WORKERS`, `VIDEO_WORKERS`) → publish strictly in order, numbering at publish time.
+- `src/media/` external tools only, as low-priority processes: `image.rs` (libvips), `raw.rs` (LibRaw `dcraw_emu` +
+  ExifTool), `video.rs` (FFprobe JSON, remux/HW/software plans, FFmpeg), `metadata.rs` (EXIF via kamadak-exif),
+  `process.rs` (spawn, cancel, timeout).
+- `src/archive/` naming rules (NFC, case-insensitive folders, Windows names, `(2)`), storage (free space, chown,
+  hashing, publish without overwrite), deduplication (per-archive SHA-256 of originals).
+- `src/persistence.rs` SQLite (sessions, history, fingerprints) + idempotent import of 1.5.0 JSON + JSON mirror of
+  fingerprints/recent list for rollback.
+- `static/` page, icon (blue `#20588c`, Matteo's choice), manifest — embedded in the binary.
+
+## Build, test, measure
+- Needs on the PATH: `vips`, `vipsheader`, `raw-identify`, `dcraw_emu`, `exiftool`, `ffmpeg`, `ffprobe`
+  (Debian/Ubuntu: `libvips-tools libheif-plugin-libde265 libraw-bin libimage-exiftool-perl ffmpeg`).
+- `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --release`
+  (integration tests in `tests/integration.rs` run the real binary on temp folders with `tests/fixtures/`).
+- Run locally: `CARTELLA_FOTO=/tmp/f CARTELLA_ARRIVO=/tmp/a PORTA=8098 MIN_LIBERO_GB=0 target/release/archivio-foto`,
+  then drive `static/index.html` with Playwright for UI changes.
+- Container test + RAM measurements: `bash tests/tools/container_smoke.sh <image> <version>` (also run by CI).
+- Compare outputs with another build: `python3 tests/tools/compare_outputs.py <dirA> <dirB>` (test-only Python).
+- Video benchmark on the NAS: `archivio-benchmark <video>` inside the container (see `docs/BENCHMARK.md`).
+
+## Outside this repository
+- Project notes live in the claude.ai Project "Self Hosting": `claude/progetti/archivio-foto.md` (scheda) and one line
+  in `claude/registro.md` for every change.

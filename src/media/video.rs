@@ -7,7 +7,8 @@
 
 use super::process::{self, args, RunError};
 use crate::config::{Acceleration, Config};
-use chrono::{DateTime, Local, NaiveDateTime, Utc};
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 use serde_json::Value;
 use std::ffi::OsString;
 use std::path::Path;
@@ -26,7 +27,7 @@ pub struct VideoInfo {
     pub hdr: bool,
     pub duration: f64,
     /// Capture time in local time (like EXIF on photos).
-    pub taken: Option<NaiveDateTime>,
+    pub taken: Option<DateTime>,
     pub audio_codec: Option<String>,
     pub audio_channels: u32,
 }
@@ -67,11 +68,7 @@ fn parse_info(json: &Value) -> Option<VideoInfo> {
     // Apple's local capture time first, then the UTC creation time converted to local time.
     let taken = tag("com.apple.quicktime.creationdate")
         .and_then(|d| {
-            NaiveDateTime::parse_from_str(
-                &d.chars().take(19).collect::<String>(),
-                "%Y-%m-%dT%H:%M:%S",
-            )
-            .ok()
+            DateTime::strptime("%Y-%m-%dT%H:%M:%S", d.chars().take(19).collect::<String>()).ok()
         })
         .or_else(|| {
             tag("creation_time").and_then(|d| {
@@ -79,9 +76,9 @@ fn parse_info(json: &Value) -> Option<VideoInfo> {
                 if head.starts_with("1970") {
                     return None;
                 }
-                let utc = NaiveDateTime::parse_from_str(&head, "%Y-%m-%dT%H:%M:%S").ok()?;
-                let utc: DateTime<Utc> = DateTime::from_naive_utc_and_offset(utc, Utc);
-                Some(utc.with_timezone(&Local).naive_local())
+                let utc = DateTime::strptime("%Y-%m-%dT%H:%M:%S", &head).ok()?;
+                let ts = utc.to_zoned(TimeZone::UTC).ok()?.timestamp();
+                Some(ts.to_zoned(TimeZone::system()).datetime())
             })
         });
     Some(VideoInfo {
@@ -655,7 +652,7 @@ scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p,setparams=color_primaries=bt709
         assert_eq!(i.duration, 3.5);
         assert_eq!(
             i.taken.map(|t| t.to_string()).as_deref(),
-            Some("2026-08-02 10:30:00")
+            Some("2026-08-02T10:30:00")
         );
         let pic: Value = serde_json::from_str(
             r#"{"streams":[{"codec_type":"video","codec_name":"mjpeg","disposition":{"attached_pic":1}}],"format":{}}"#,

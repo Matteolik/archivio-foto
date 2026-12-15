@@ -32,6 +32,7 @@ RUN set -eux; \
     vips -l | grep -q heifload; \
     command -v dcraw_emu raw-identify exiftool ffprobe nice ionice
 COPY --from=build /archivio-foto /usr/local/bin/archivio-foto
+COPY scripts/archivio-benchmark /usr/local/bin/archivio-benchmark
 ENV VERSIONE=$VERSIONE TZ=Europe/Rome
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \

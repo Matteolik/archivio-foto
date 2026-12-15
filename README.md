@@ -1,20 +1,44 @@
-# Archivio foto
+# Archivio Foto
 
-Piccola web app per il NAS di casa: dall'iPhone (pagina aggiunta alla schermata Home) si sceglie un nome e
-le foto/i video dal rullino, e il NAS li archivia in `Archivio/Foto/<nome>/`:
+A small self-hosted web app for a home NAS: from an iPhone (page added to the Home Screen) or a computer you pick a
+folder name and photos/videos, and the NAS archives them in `Archivio/Foto/<name>/`:
 
-- ordinati per data di scatto, rinominati `<nome>_001.jpg`, `<nome>_002.mp4`…
-- foto in JPEG (HEIC, RAW/ProRAW, PNG… convertiti; i JPEG copiati identici), con EXIF e orientamento
-- video in MP4 H.264 + AAC, compatibili con tutto (HDR portato a colori normali, al massimo Full HD)
-- cartella già esistente: si sceglie se aggiungere (i file già archiviati vengono saltati) o creare «<nome> (2)»
-- invio a pezzi con ripresa (va bene anche in rete cellulare), 3 file in parallelo, schermo tenuto acceso
-- se il container si riavvia, la conversione riprende da dove era arrivata
-- messaggio Telegram a fine lavoro
+- ordered by capture date and renamed `<name>_001.jpg`, `<name>_002.mp4`, …
+- photos as JPEG (HEIC/HEIF/AVIF, RAW/DNG/Apple ProRAW, PNG, WebP, TIFF, GIF, BMP converted; JPEG copied byte for
+  byte) keeping EXIF, GPS, capture date and colour profile, with the right orientation;
+- videos as MP4 H.264 + AAC that play everywhere (HDR tone-mapped to SDR, at most Full HD by default); videos that
+  already match are remuxed without re-encoding;
+- existing folder: add to it (files already archived there are skipped) or create «<name> (2)»;
+- chunked uploads that resume after a dropped connection (fine on cellular), 3 files in parallel, screen kept on;
+- if the container restarts, uploads and conversions resume where they stopped;
+- a Telegram message when done.
 
-## Come funziona l'aggiornamento
+Converting RAW to JPEG and HDR/4K video to SDR Full HD loses information by design: only the converted files are
+kept (Matteo's choice).
 
-A ogni modifica di questo repository (e ogni lunedì) GitHub Actions costruisce l'immagine
-`ghcr.io/matteolik/archivio-foto:latest`. Sul NAS Diun vede la versione nuova e il bot la installa da solo.
+## How it runs
+One container, one Rust binary (Axum/Tokio) plus libvips, libheif, LibRaw, ExifTool and FFmpeg from Debian. State
+in SQLite under `/in-arrivo`. No login: meant for the home network and Tailscale only.
 
-Il compose da usare sul NAS è in `docker-compose.esempio.yaml`. Token e chat ID Telegram vanno scritti
-solo lì, sul NAS: mai in questo repository.
+On every new version in `CHANGELOG.md` pushed to `main`, GitHub Actions tests everything and publishes
+`ghcr.io/matteolik/archivio-foto:X.Y.Z` and `:latest`; on the NAS Diun sees the new image and the bot installs it.
+
+The compose file for the NAS is `docker-compose.esempio.yaml`. Telegram token and chat ID go only there, on the NAS,
+never in this repository.
+
+## Configuration (environment)
+| Variable | Default | Meaning |
+|---|---|---|
+| `QUALITA_JPEG` | 92 | JPEG quality |
+| `VIDEO_MAX_LATO` | 1920 | longest video side; 0 = original |
+| `VIDEO_ACCELERATION` | software | `auto`, `qsv`, `vaapi` or `software` (needs `/dev/dri/renderD128`) |
+| `MAX_CONVERSIONS` | 1 | conversions at the same time (photos + videos) |
+| `IMAGE_WORKERS` / `VIDEO_WORKERS` | 1 / 1 | per-type limits inside `MAX_CONVERSIONS` |
+| `UPLOAD_PARALLEL` | 3 | files the page uploads in parallel |
+| `MAX_FILE_MB` / `MAX_FOTO` | 4096 / 500 | per-file size and files per upload |
+| `MIN_LIBERO_GB` | 5 | free space to keep on the `/in-arrivo` disk |
+| `TELEGRAM_TOKEN` / `TELEGRAM_CHAT_ID` | – | notifications (optional) |
+| `DATABASE_PATH` | `/in-arrivo/archivio.db` | SQLite file |
+
+Developer notes: `CLAUDE.md`. Migration from the Python version: `docs/MIGRATION-RUST.md`; step-by-step NAS guide
+(Italian): `docs/GUIDA-NAS.md`.

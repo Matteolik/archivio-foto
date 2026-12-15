@@ -1,12 +1,12 @@
 //! Capture date and orientation from EXIF (kamadak-exif reads JPEG, HEIF, PNG, WebP and TIFF-based RAW).
 
-use chrono::NaiveDateTime;
+use jiff::civil::DateTime;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExifInfo {
     /// DateTimeOriginal, else DateTimeDigitized, else DateTime.
-    pub taken: Option<NaiveDateTime>,
+    pub taken: Option<DateTime>,
     /// SubSecTimeOriginal as milliseconds (first 3 digits, like 1.5.0).
     pub subsec_ms: u32,
     /// EXIF orientation (1 if absent).
@@ -22,9 +22,9 @@ fn ascii(field: &exif::Field) -> Option<String> {
     }
 }
 
-fn parse_date(s: &str) -> Option<NaiveDateTime> {
+fn parse_date(s: &str) -> Option<DateTime> {
     let s: String = s.chars().take(19).collect();
-    NaiveDateTime::parse_from_str(&s, "%Y:%m:%d %H:%M:%S").ok()
+    DateTime::strptime("%Y:%m:%d %H:%M:%S", &s).ok()
 }
 
 /// Reads EXIF; never panics on malformed data (errors give an empty result).

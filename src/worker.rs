@@ -11,7 +11,8 @@ use crate::archive::naming;
 use crate::archive::storage;
 use crate::media::{self, metadata, video, Kind};
 use crate::session::{now_secs, Mode, State};
-use chrono::{Local, NaiveDateTime, TimeZone};
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -37,7 +38,7 @@ struct Item {
     orientation: u32,
     dated: bool,
     sha256: Option<String>,
-    key: (NaiveDateTime, u32, String, u32),
+    key: (DateTime, u32, String, u32),
 }
 
 type Converted = Result<PathBuf, String>;
@@ -91,14 +92,12 @@ async fn finish(app: &App, id: &str) {
     app.save_finished(id).await;
 }
 
-fn local_from_ms(ms: i64) -> Option<NaiveDateTime> {
+fn local_from_ms(ms: i64) -> Option<DateTime> {
     if ms <= 0 {
         return None;
     }
-    Local
-        .timestamp_millis_opt(ms)
-        .single()
-        .map(|d| d.naive_local())
+    let ts = jiff::Timestamp::from_millisecond(ms).ok()?;
+    Some(ts.to_zoned(TimeZone::system()).datetime())
 }
 
 /// Disk check, classification, dates and fingerprints for the files still to do.
@@ -143,7 +142,7 @@ async fn analyse(app: &App, id: &str) -> Result<Vec<Item>, Failure> {
         let dated = taken.is_some();
         let when = taken
             .or_else(|| local_from_ms(r.modified_ms))
-            .unwrap_or(NaiveDateTime::MAX);
+            .unwrap_or(DateTime::MAX);
         items.push(Item {
             n,
             original_name: r.original_name.clone(),
@@ -269,6 +268,7 @@ fn spawn_conversion(app: &Arc<App>, id: &str, item: &Item, temp: PathBuf) -> Joi
             _ = app.cancel.cancelled() => return Err("interrotto".into()),
         };
         let q = app.cfg.jpeg_quality;
+        let started = std::time::Instant::now();
         let result = match &kind {
             Kind::Jpeg => tokio::fs::copy(&src, &temp)
                 .await
@@ -304,6 +304,9 @@ fn spawn_conversion(app: &Arc<App>, id: &str, item: &Item, temp: PathBuf) -> Joi
             }
             Kind::Unknown => Err(media::NOT_MEDIA.to_string()),
         };
+        if !kind.is_video() && result.is_ok() {
+            tracing::info!(file = %name, seconds = started.elapsed().as_secs_f32(), "photo converted");
+        }
         if let Err(e) = result {
             let _ = tokio::fs::remove_file(&temp).await;
             return Err(if app.cancel.is_cancelled() {
