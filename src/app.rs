@@ -21,6 +21,8 @@ pub struct App {
     pub encoder: RwLock<Encoder>,
     pub image_slots: Semaphore,
     pub video_slots: Semaphore,
+    /// Global limit across photos and videos (memory budget).
+    pub conversion_slots: Semaphore,
     pub cancel: CancellationToken,
     pub index_html: String,
     /// Serialises snapshots written to SQLite so an older snapshot never overwrites a newer one.

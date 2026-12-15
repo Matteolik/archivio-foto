@@ -1,0 +1,20 @@
+# Dependabot opens pull requests only: nothing is merged automatically.
+# An update reaches the NAS only after tests, review and a new version in CHANGELOG.md on main.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      rust:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

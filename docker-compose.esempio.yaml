@@ -1,6 +1,7 @@
-# Archivio foto – sul NAS: /volume3/docker/archivio-foto/docker-compose.yaml (UGOS → Docker → Progetti)
-# Il codice e' dentro l'immagine (costruita da GitHub): sul NAS non servono altri file.
-# Token e chat ID Telegram si scrivono SOLO qui sul NAS, mai nel repository.
+# Archivio Foto – on the NAS: /volume3/docker/archivio-foto/docker-compose.yaml (UGOS → Docker → Progetti)
+# The code is inside the image (built by GitHub): no other files are needed on the NAS.
+# Telegram token and chat ID are written ONLY here on the NAS, never in the repository.
+# No healthcheck here: the image has its own (works with 1.5.0 Python and 1.6.0 Rust alike).
 services:
   archivio-foto:
     image: ghcr.io/matteolik/archivio-foto:latest
@@ -11,16 +12,18 @@ services:
     environment:
       - TZ=Europe/Rome
       - QUALITA_JPEG=92
-      - VIDEO_MAX_LATO=1920   # video al massimo Full HD (compatibili con tutto); 0 = risoluzione originale
+      - VIDEO_MAX_LATO=1920   # videos at most Full HD (compatible with everything); 0 = original resolution
       - TELEGRAM_TOKEN=INCOLLA_TOKEN_BOT
       - TELEGRAM_CHAT_ID=INCOLLA_CHAT_ID
+      # Optional (1.6.0+), defaults shown:
+      # - VIDEO_ACCELERATION=software   # auto | qsv | vaapi | software — switch only after docs/BENCHMARK.md
+      # - MAX_CONVERSIONS=1             # photos + videos converting at the same time
+      # - UPLOAD_PARALLEL=3             # files the page sends in parallel
     volumes:
       - /volume3/docker/archivio-foto/in-arrivo:/in-arrivo
       - /volume1/Archivio/Foto:/foto
+    # Optional, for VIDEO_ACCELERATION=auto/qsv/vaapi (Intel Quick Sync of the N100):
+    # devices:
+    #   - /dev/dri/renderD128:/dev/dri/renderD128
     mem_limit: 1536m
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/salute', timeout=5)"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 60s
+    stop_grace_period: 10s

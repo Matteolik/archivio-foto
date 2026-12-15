@@ -4,7 +4,6 @@ version = "1.6.0"
 edition = "2021"
 rust-version = "1.80"
 description = "Archivio Foto: photos and videos from the iPhone to the NAS"
-license = "MIT"
 publish = false
 
 [dependencies]

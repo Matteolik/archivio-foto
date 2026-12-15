@@ -49,6 +49,8 @@ pub struct Config {
     pub video_device: PathBuf,
     pub video_workers: usize,
     pub image_workers: usize,
+    /// Conversions running at the same time, photos and videos together (`MAX_CONVERSIONS`).
+    pub max_conversions: usize,
     pub upload_parallel: u32,
     pub telegram_token: String,
     pub telegram_chat_id: String,
@@ -95,6 +97,9 @@ impl Config {
             video_device: PathBuf::from(var("VIDEO_DEVICE", "/dev/dri/renderD128")),
             video_workers: parse::<usize>("VIDEO_WORKERS", 1)?.max(1),
             image_workers: parse::<usize>("IMAGE_WORKERS", 1)?.max(1),
+            // Measured: a 48 MP HEIC (~530 MB) and a 4K HDR video (~660 MB) together peak at ~900 MB,
+            // so by default they run one after the other like in 1.5.0.
+            max_conversions: parse::<usize>("MAX_CONVERSIONS", 1)?.max(1),
             upload_parallel: parse::<u32>("UPLOAD_PARALLEL", 3)?.clamp(1, 8),
             telegram_token: var("TELEGRAM_TOKEN", "").trim().to_string(),
             telegram_chat_id: var("TELEGRAM_CHAT_ID", "").trim().to_string(),

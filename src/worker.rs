@@ -1,7 +1,7 @@
 //! Conversion worker: one session at a time, in the order they were queued.
 //!
-//! Inside a session, photos and videos can convert in parallel (`IMAGE_WORKERS`, `VIDEO_WORKERS`)
-//! into hidden temp files, but they are *published* strictly in chronological order, and the number
+//! Inside a session, photos and videos can convert in parallel (`IMAGE_WORKERS`, `VIDEO_WORKERS`,
+//! within the global `MAX_CONVERSIONS` budget, 1 by default) into hidden temp files, but they are *published* strictly in chronological order, and the number
 //! is assigned at publish time. So parallelism never changes names or order, and a failed file never
 //! leaves a gap (same numbering as 1.5.0).
 
@@ -262,6 +262,10 @@ fn spawn_conversion(app: &Arc<App>, id: &str, item: &Item, temp: PathBuf) -> Joi
         };
         let _permit = tokio::select! {
             p = slots.acquire() => p.map_err(|e| e.to_string())?,
+            _ = app.cancel.cancelled() => return Err("interrotto".into()),
+        };
+        let _global = tokio::select! {
+            p = app.conversion_slots.acquire() => p.map_err(|e| e.to_string())?,
             _ = app.cancel.cancelled() => return Err("interrotto".into()),
         };
         let q = app.cfg.jpeg_quality;

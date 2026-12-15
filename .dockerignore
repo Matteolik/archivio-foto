@@ -1,4 +1,7 @@
 .git
 .github
+target
+tests
+docs
 *.md
 docker-compose*.yaml

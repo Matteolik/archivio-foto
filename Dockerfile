@@ -1,16 +1,40 @@
-# Archivio foto: immagine pronta con Python e tutte le librerie (costruita da GitHub Actions)
-FROM python:3.12-slim
-ARG VERSIONE=sviluppo
+# Archivio Foto: Rust backend + libvips, libheif, LibRaw, ExifTool and FFmpeg from Debian.
+# Built by GitHub Actions; the final image contains no compiler and no Python.
+
+FROM rust:1-trixie AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src src
+COPY static static
+RUN cargo build --release --locked && cp target/release/archivio-foto /archivio-foto
+
+FROM debian:trixie-slim
+ARG VERSIONE=dev
+ARG TARGETARCH
 LABEL org.opencontainers.image.version="$VERSIONE" \
       org.opencontainers.image.source="https://github.com/Matteolik/archivio-foto" \
-      org.opencontainers.image.description="Archivio foto: dall'iPhone al NAS, foto in JPEG e video in MP4"
-ENV VERSIONE=$VERSIONE PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MALLOC_ARENA_MAX=2 TZ=Europe/Rome
-COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir --disable-pip-version-check --root-user-action=ignore -r /tmp/requirements.txt \
- && rm /tmp/requirements.txt \
- && python -c "import PIL, pillow_heif, rawpy, imageio_ffmpeg, subprocess; subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-version'], check=True, capture_output=True)"
-COPY app/ /app/
+      org.opencontainers.image.description="Archivio Foto: photos and videos from the iPhone to the NAS (JPEG and MP4)"
+# Media tools from Debian (security updates come with the base image).
+# amd64 also gets the Intel media drivers for optional Quick Sync / VAAPI encoding (non-free component).
+RUN set -eux; \
+    if [ "$TARGETARCH" = "amd64" ]; then \
+      sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources; \
+      hw="intel-media-va-driver-non-free libvpl2 libmfx-gen1.2"; \
+    else hw=""; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      libvips-tools libheif-plugin-libde265 libheif-plugin-dav1d \
+      libraw-bin libimage-exiftool-perl ffmpeg tzdata ca-certificates $hw; \
+    rm -rf /var/lib/apt/lists/*; \
+    ffmpeg -hide_banner -filters | grep -q ' zscale '; \
+    ffmpeg -hide_banner -filters | grep -q ' tonemap '; \
+    ffmpeg -hide_banner -encoders | grep -q ' libx264 '; \
+    vips -l | grep -q heifload; \
+    command -v dcraw_emu raw-identify exiftool ffprobe nice ionice
+COPY --from=build /archivio-foto /usr/local/bin/archivio-foto
+ENV VERSIONE=$VERSIONE TZ=Europe/Rome
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/salute', timeout=5)"
-CMD ["python", "/app/app.py"]
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
+  CMD ["/usr/local/bin/archivio-foto", "health"]
+STOPSIGNAL SIGTERM
+CMD ["/usr/local/bin/archivio-foto"]

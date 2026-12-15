@@ -142,6 +142,7 @@ async fn serve() -> anyhow::Result<()> {
         telegram: telegram::Telegram::new(&cfg),
         image_slots: Semaphore::new(cfg.image_workers),
         video_slots: Semaphore::new(cfg.video_workers),
+        conversion_slots: Semaphore::new(cfg.max_conversions),
         cfg,
         db,
         sessions: Mutex::new(sessions),

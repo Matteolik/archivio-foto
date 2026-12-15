@@ -1,9 +1,10 @@
-# Pubblica Archivio foto. Parte:
-# - a ogni modifica di main: la versione e' la prima "## [X.Y.Z]" di CHANGELOG.md; se e' nuova crea
-#   l'immagine :X.Y.Z + :latest, il tag vX.Y.Z e la Release con le note del changelog
-#   (se la versione esiste gia' si ferma: ogni modifica pubblicata deve avere una versione nuova);
-# - ogni lunedi': ricostruisce l'ultima versione con gli aggiornamenti di sicurezza di Python e Debian.
-# Sul NAS Diun vede la nuova :latest e il bot la installa da solo (AUTO).
+# Publishes Archivio Foto. Runs:
+# - on every push to main: the version is the first "## [X.Y.Z]" in CHANGELOG.md; if it is new it builds
+#   :X.Y.Z + :latest, creates the tag vX.Y.Z and the Release with the changelog notes
+#   (if the version already exists it stops: every published change needs a new version);
+# - every Monday: rebuilds the latest published version with Debian security updates
+#   (published only if every check passes).
+# On the NAS Diun sees the new :latest and the bot installs it (AUTO).
 name: Immagine
 
 on:
@@ -17,87 +18,98 @@ permissions:
   contents: write
   packages: write
 
+env:
+  CARGO_TERM_COLOR: always
+  MEDIA_TOOLS: libvips-tools libheif-plugin-libde265 libraw-bin libimage-exiftool-perl ffmpeg
+
 jobs:
-  immagine:
+  versione:
     runs-on: ubuntu-latest
+    outputs:
+      versione: ${{ steps.v.outputs.versione }}
+      nuova: ${{ steps.v.outputs.nuova }}
+      ref: ${{ steps.v.outputs.ref }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-
-      - name: Versione
+      - name: Version from CHANGELOG.md
         id: v
         run: |
           V="$(grep -m1 -oP '^## \[\K[0-9]+\.[0-9]+\.[0-9]+(?=\])' CHANGELOG.md)"
-          [ -n "$V" ] || { echo "Nessuna versione in CHANGELOG.md"; exit 1; }
+          [ -n "$V" ] || { echo "No version in CHANGELOG.md"; exit 1; }
           if git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
             if [ "${{ github.event_name }}" = "push" ]; then
-              echo "::error::La versione $V esiste gia': aggiungere una versione nuova in CHANGELOG.md"; exit 1
+              echo "::error::Version $V already exists: add a new version to CHANGELOG.md"; exit 1
             fi
-            git checkout -q "v$V"   # ricostruzione settimanale: il codice della versione pubblicata
             echo "nuova=false" >> "$GITHUB_OUTPUT"
+            echo "ref=v$V" >> "$GITHUB_OUTPUT"   # weekly rebuild: the code of the published version
           else
-            [ "${{ github.event_name }}" = "push" ] || { echo "::error::Versione $V non ancora pubblicata"; exit 1; }
+            [ "${{ github.event_name }}" = "push" ] || { echo "::error::Version $V not published yet"; exit 1; }
             echo "nuova=true" >> "$GITHUB_OUTPUT"
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           fi
           echo "versione=$V" >> "$GITHUB_OUTPUT"
-          echo "Versione $V"
+          echo "Version $V"
 
-      - name: Controllo del codice
-        run: python3 -m py_compile app/app.py
+  checks:
+    needs: versione
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.versione.outputs.ref }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Media tools for the integration tests
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $MEDIA_TOOLS
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --release
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
 
-      - uses: docker/setup-buildx-action@v4
-
-      - name: Costruzione (prova)
-        uses: docker/build-push-action@v7
+  immagine:
+    needs: [versione, checks]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.versione.outputs.ref }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build (test)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           pull: true
           load: true
           tags: archivio-foto:prova
-          build-args: VERSIONE=${{ steps.v.outputs.versione }}
+          build-args: VERSIONE=${{ needs.versione.outputs.versione }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-      - name: Prova di avvio
-        run: |
-          mkdir -p /tmp/foto && chmod 777 /tmp/foto
-          docker run -d --name prova -p 8077:8080 -v /tmp/foto:/foto archivio-foto:prova
-          for i in $(seq 1 30); do
-            if curl -fs http://127.0.0.1:8077/salute; then
-              echo; curl -fs http://127.0.0.1:8077/ | grep -q "Archivio foto ${{ steps.v.outputs.versione }}" || { echo "versione sbagliata nella pagina"; exit 1; }
-              echo "avvio ok"; docker rm -f prova; exit 0
-            fi
-            sleep 2
-          done
-          docker logs prova
-          exit 1
-
-      - uses: docker/login-action@v4
+      - name: Startup and real archive test
+        run: bash tests/tools/container_smoke.sh archivio-foto:prova "${{ needs.versione.outputs.versione }}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Pubblicazione
-        uses: docker/build-push-action@v7
+      - name: Publish
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: true
           platforms: linux/amd64
           provenance: false
-          build-args: VERSIONE=${{ steps.v.outputs.versione }}
+          build-args: VERSIONE=${{ needs.versione.outputs.versione }}
           tags: |
-            ghcr.io/matteolik/archivio-foto:${{ steps.v.outputs.versione }}
+            ghcr.io/matteolik/archivio-foto:${{ needs.versione.outputs.versione }}
             ghcr.io/matteolik/archivio-foto:latest
           cache-from: type=gha
-
-      - name: Tag e Release su GitHub
-        if: steps.v.outputs.nuova == 'true'
+      - name: Tag and Release on GitHub
+        if: needs.versione.outputs.nuova == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          V="${{ steps.v.outputs.versione }}"
+          V="${{ needs.versione.outputs.versione }}"
           awk -v v="$V" '/^## \[/{ if (dentro) exit; if (index($0, "[" v "]")) { dentro=1; next } } dentro' CHANGELOG.md > note.md
-          printf '\n---\nImmagine: `ghcr.io/matteolik/archivio-foto:%s`\n' "$V" >> note.md
+          printf '\n---\nImage: `ghcr.io/matteolik/archivio-foto:%s`\n' "$V" >> note.md
           gh release create "v$V" --target "$GITHUB_SHA" --title "Archivio foto $V" --notes-file note.md --latest
