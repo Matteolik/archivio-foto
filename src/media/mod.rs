@@ -15,6 +15,8 @@ pub use video::VideoInfo;
 
 /// What a received file is.
 #[derive(Debug, Clone)]
+// One Kind per file, a few hundred at most: the size of the video variant does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Kind {
     /// JPEG or MPO: archived byte for byte.
     Jpeg,
