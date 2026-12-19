@@ -35,7 +35,12 @@ versions are described only here. Each version has a one-line Italian summary (`
   abroad they were sorted hours away from the photos. They now take the time zone of the photos of the same upload
   (the most common EXIF `OffsetTimeOriginal`).
 
+- The Monday rebuild reused the cached apt layer while the Debian base image was unchanged, so security updates of
+  FFmpeg, libvips and the other tools could arrive weeks late. The scheduled rebuild now runs without cache.
+
 ### Added
+- Monthly check (`intel-opencl.yml`) of the Intel OpenCL runtime pinned in the Dockerfile, which Dependabot cannot
+  see: when Intel publishes a newer release it opens an issue; the update stays manual (versions, SHA-256, tests).
 - Log line `upload progress` every 100 MB received per upload (and when the last file arrives), and `chunk
   interrupted` when a chunk stops half-way: if a page stops again, the log shows whether data was still arriving.
 

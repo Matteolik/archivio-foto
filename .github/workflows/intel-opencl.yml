@@ -1,0 +1,42 @@
+# Monthly check of the Intel OpenCL runtime pinned in the Dockerfile (not packaged in Debian trixie, so
+# Dependabot does not see it). When Intel publishes a newer release it opens an issue (GitHub e-mails Matteo);
+# the update itself is done by hand: new versions + SHA-256 in the Dockerfile, tests, a new version.
+name: Intel OpenCL
+
+on:
+  schedule:
+    - cron: "41 4 3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compare pinned and latest releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          pinned_cr=$(grep -oP '^ARG INTEL_CR=\K\S+' Dockerfile)
+          pinned_igc=$(grep -oP '^ARG INTEL_IGC=\K\S+' Dockerfile)
+          latest_cr=$(gh api repos/intel/compute-runtime/releases/latest --jq .tag_name)
+          latest_igc=$(gh api repos/intel/intel-graphics-compiler/releases/latest --jq '.tag_name | ltrimstr("v")')
+          echo "compute-runtime: pinned $pinned_cr, latest $latest_cr" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "graphics-compiler: pinned $pinned_igc, latest $latest_igc" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$pinned_cr" = "$latest_cr" ] && [ "$pinned_igc" = "$latest_igc" ]; then
+            echo "Up to date." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+          title="Intel OpenCL: compute-runtime $latest_cr / IGC $latest_igc available"
+          if gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number --jq 'length' | grep -qv '^0$'; then
+            echo "Issue already open." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "Pinned in the Dockerfile: compute-runtime $pinned_cr, IGC $pinned_igc.
+
+          Latest: compute-runtime $latest_cr (https://github.com/intel/compute-runtime/releases/tag/$latest_cr), IGC $latest_igc (https://github.com/intel/intel-graphics-compiler/releases/tag/v$latest_igc).
+
+          Nuova versione del runtime OpenCL di Intel (serve alla pipeline video su GPU). Da aggiornare a mano: versioni e SHA-256 nel Dockerfile, test, nuova versione dell'app. Nessuna urgenza salvo note di sicurezza nella release."

@@ -88,6 +88,9 @@ jobs:
         with:
           context: .
           pull: true
+          # Monday rebuild without cache: the apt layer must pick up Debian's security updates (FFmpeg,
+          # libvips…) even when the base image did not change.
+          no-cache: ${{ github.event_name == 'schedule' }}
           load: true
           platforms: linux/amd64
           provenance: false
