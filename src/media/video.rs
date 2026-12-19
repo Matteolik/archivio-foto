@@ -32,6 +32,21 @@ pub struct VideoInfo {
     pub audio_channels: u32,
     /// Clockwise rotation needed for display (0, 90, 180, 270), from the display matrix.
     pub rotation: u32,
+    /// Audio stream to use when it is not the first one (`0:<index>`), e.g. when the first is Apple
+    /// spatial audio (APAC) that FFmpeg cannot decode.
+    pub audio_map: Option<String>,
+    /// The file has audio, but none that FFmpeg can decode: the video is archived without sound.
+    pub audio_unusable: bool,
+    /// Capture time in UTC when only `creation_time` was available (not Apple's local time): the
+    /// worker turns it into local time with the time zone of the photos of the same upload.
+    pub taken_utc: Option<jiff::Timestamp>,
+}
+
+/// Codecs FFmpeg cannot decode (Apple Positional Audio Codec of recent iPhones, unknown tracks).
+fn decodable_audio(st: &Value) -> bool {
+    let codec = s(st, "codec_name").to_ascii_lowercase();
+    let tag = s(st, "codec_tag_string").to_ascii_lowercase();
+    !(codec.is_empty() || codec == "none" || codec == "apac" || tag == "apac")
 }
 
 /// Rotation from ffprobe: `side_data_list[].rotation` (FFmpeg 5+) or the old `rotate` tag.
@@ -75,9 +90,20 @@ fn parse_info(json: &Value) -> Option<VideoInfo> {
                 .unwrap_or(0)
                 == 0
     })?;
-    let audio = streams
+    let audios: Vec<&Value> = streams
         .iter()
-        .find(|st| st.get("codec_type").and_then(Value::as_str) == Some("audio"));
+        .filter(|st| st.get("codec_type").and_then(Value::as_str) == Some("audio"))
+        .collect();
+    let usable = audios.iter().position(|a| decodable_audio(a));
+    let audio = usable.map(|i| audios[i]);
+    let audio_map = match usable {
+        Some(0) | None => None,
+        Some(_) => audio
+            .and_then(|a| a.get("index"))
+            .and_then(Value::as_u64)
+            .map(|i| format!("0:{i}")),
+    };
+    let audio_unusable = !audios.is_empty() && usable.is_none();
     let transfer = s(video, "color_transfer");
     let format = json.get("format").cloned().unwrap_or(Value::Null);
     let duration = format
@@ -93,22 +119,25 @@ fn parse_info(json: &Value) -> Option<VideoInfo> {
                 .and_then(|(_, v)| v.as_str().map(str::to_string))
         })
     };
-    // Apple's local capture time first, then the UTC creation time converted to local time.
-    let taken = tag("com.apple.quicktime.creationdate")
-        .and_then(|d| {
-            DateTime::strptime("%Y-%m-%dT%H:%M:%S", d.chars().take(19).collect::<String>()).ok()
+    // Apple's local capture time first, then the UTC creation time converted to local time (the NAS
+    // time zone here; the worker may correct it with the photos' time zone).
+    let apple = tag("com.apple.quicktime.creationdate").and_then(|d| {
+        DateTime::strptime("%Y-%m-%dT%H:%M:%S", d.chars().take(19).collect::<String>()).ok()
+    });
+    let taken_utc = if apple.is_some() {
+        None
+    } else {
+        tag("creation_time").and_then(|d| {
+            let head: String = d.chars().take(19).collect();
+            if head.starts_with("1970") {
+                return None;
+            }
+            let utc = DateTime::strptime("%Y-%m-%dT%H:%M:%S", &head).ok()?;
+            Some(TimeZone::UTC.to_zoned_datetime(utc).ok()?.timestamp())
         })
-        .or_else(|| {
-            tag("creation_time").and_then(|d| {
-                let head: String = d.chars().take(19).collect();
-                if head.starts_with("1970") {
-                    return None;
-                }
-                let utc = DateTime::strptime("%Y-%m-%dT%H:%M:%S", &head).ok()?;
-                let ts = TimeZone::UTC.to_zoned_datetime(utc).ok()?.timestamp();
-                Some(ts.to_zoned_datetime(TimeZone::system()).datetime())
-            })
-        });
+    };
+    let taken =
+        apple.or_else(|| taken_utc.map(|ts| ts.to_zoned_datetime(TimeZone::system()).datetime()));
     Some(VideoInfo {
         codec: s(video, "codec_name"),
         profile: s(video, "profile"),
@@ -125,6 +154,9 @@ fn parse_info(json: &Value) -> Option<VideoInfo> {
             .and_then(Value::as_u64)
             .unwrap_or(0) as u32,
         rotation: rotation_of(video),
+        audio_map,
+        audio_unusable,
+        taken_utc,
     })
 }
 
@@ -411,14 +443,7 @@ pub fn ffmpeg_args(
     }
     a.push("-i".into());
     a.push(src.into());
-    a.extend(args([
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0?",
-        "-map_metadata",
-        "0",
-    ]));
+    a.extend(input_maps(info));
     match plan {
         Plan::Remux => a.extend(args(["-c", "copy"])),
         Plan::RemuxAudio => a.extend(args([
@@ -431,6 +456,18 @@ pub fn ffmpeg_args(
         }
     }
     a.extend(tail_args(dst));
+    a
+}
+
+/// Streams taken from the source: the first video and the first audio FFmpeg can decode (none when
+/// the only audio is Apple spatial audio), plus the metadata.
+fn input_maps(info: &VideoInfo) -> Vec<OsString> {
+    let mut a = args(["-map", "0:v:0"]);
+    if !info.audio_unusable {
+        a.push("-map".into());
+        a.push(info.audio_map.as_deref().unwrap_or("0:a:0?").into());
+    }
+    a.extend(args(["-map_metadata", "0"]));
     a
 }
 
@@ -575,15 +612,8 @@ pub fn ffmpeg_args_gpu(
         "-i",
     ]));
     a.push(src.into());
-    a.extend(args([
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0?",
-        "-map_metadata",
-        "0",
-        "-vf",
-    ]));
+    a.extend(input_maps(info));
+    a.push("-vf".into());
     a.push(gpu_filters(info, cfg.video_max_side, enc).into());
     a.extend(encoder_args(cfg, enc));
     a.extend(tail_args(dst));
@@ -1043,5 +1073,30 @@ scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p,setparams=color_primaries=bt709
         )
         .await;
         assert!(r.is_ok());
+    }
+
+    #[test]
+    fn spatial_audio_is_skipped() {
+        let json: Value = serde_json::from_str(r#"{"streams":[
+            {"index":0,"codec_type":"video","codec_name":"hevc","width":1920,"height":1080},
+            {"index":1,"codec_type":"audio","codec_name":"none","codec_tag_string":"apac","channels":4},
+            {"index":2,"codec_type":"audio","codec_name":"aac","channels":2}],
+            "format":{"duration":"3.0","tags":{"creation_time":"2026-07-04T18:00:00Z"}}}"#).expect("json");
+        let i = parse_info(&json).expect("info");
+        assert_eq!(i.audio_map.as_deref(), Some("0:2"));
+        assert_eq!(i.audio_codec.as_deref(), Some("aac"));
+        assert!(!i.audio_unusable);
+        assert!(i.taken_utc.is_some());
+        let only: Value = serde_json::from_str(
+            r#"{"streams":[
+            {"index":0,"codec_type":"video","codec_name":"hevc","width":1920,"height":1080},
+            {"index":1,"codec_type":"audio","codec_name":"apac","channels":4}],
+            "format":{"duration":"3.0"}}"#,
+        )
+        .expect("json");
+        let i = parse_info(&only).expect("info");
+        assert!(i.audio_unusable && i.audio_codec.is_none());
+        let maps = input_maps(&i);
+        assert!(!maps.iter().any(|m| m.to_string_lossy().starts_with("0:a")));
     }
 }

@@ -28,6 +28,13 @@ versions are described only here. Each version has a one-line Italian summary (`
 - Upload folders of finished 1.5.0 sessions were never removed by the hourly cleanup (the old `stato.json` counted
   as an original); only complete originals (`0007`, …) count now.
 
+- Videos whose first audio track is Apple spatial audio (APAC, recent iPhones), which FFmpeg cannot decode, could
+  fail to convert. The first audio track FFmpeg can decode is used instead; with none, the video is archived without
+  sound instead of failing.
+- Videos from cameras other than the iPhone carry only a UTC time, which was converted to Italian time: on a trip
+  abroad they were sorted hours away from the photos. They now take the time zone of the photos of the same upload
+  (the most common EXIF `OffsetTimeOriginal`).
+
 ### Added
 - Log line `upload progress` every 100 MB received per upload (and when the last file arrives), and `chunk
   interrupted` when a chunk stops half-way: if a page stops again, the log shows whether data was still arriving.

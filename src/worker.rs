@@ -13,6 +13,7 @@ use crate::media::{self, metadata, video, Kind};
 use crate::session::{now_secs, Mode, State};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -183,6 +184,7 @@ async fn analyse(app: &App, id: &str) -> Result<Vec<Item>, Failure> {
         ));
     }
     let mut items = Vec::with_capacity(pending.len());
+    let mut offsets: Vec<Option<i32>> = Vec::new();
     for (n, r) in pending {
         if app.cancel.is_cancelled() {
             return Err(Failure::Interrupted);
@@ -196,6 +198,9 @@ async fn analyse(app: &App, id: &str) -> Result<Vec<Item>, Failure> {
         })
         .await
         .unwrap_or_default();
+        if !matches!(kind, Kind::Video(_) | Kind::Unknown) {
+            offsets.push(exif.offset_minutes);
+        }
         let (taken, subsec) = match &kind {
             Kind::Video(v) => (v.taken, 0),
             Kind::Unknown => (None, 0),
@@ -215,6 +220,23 @@ async fn analyse(app: &App, id: &str) -> Result<Vec<Item>, Failure> {
             key: (when, subsec, r.original_name.to_lowercase(), n),
             sha256: sha.or(r.sha256.clone()),
         });
+    }
+    // Videos with only a UTC time (cameras other than the iPhone) are put in the time zone the photos
+    // of this upload were taken in, so a trip abroad keeps photos and videos in the right order.
+    let mut counts: HashMap<i32, usize> = HashMap::new();
+    for o in offsets.iter().flatten() {
+        *counts.entry(*o).or_default() += 1;
+    }
+    if let Some((&minutes, _)) = counts.iter().max_by_key(|(_, c)| **c) {
+        if let Ok(offset) = jiff::tz::Offset::from_seconds(minutes * 60) {
+            for it in items.iter_mut() {
+                if let Kind::Video(v) = &it.kind {
+                    if let Some(ts) = v.taken_utc {
+                        it.key.0 = offset.to_datetime(ts);
+                    }
+                }
+            }
+        }
     }
     items.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(items)
