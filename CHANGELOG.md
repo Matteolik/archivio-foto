@@ -11,7 +11,8 @@ versions are described only here. Each version has a one-line Italian summary (`
 ## [2.0.4] – 2026-12-19
 
 > In breve: dall'iPhone gli invii grandi non dovrebbero più bloccarsi intorno ai 750 MB: un file alla volta, miniature
-> tolte dalla memoria durante l'invio, e il NAS scrive nel log a che punto è arrivato ogni invio.
+> tolte dalla memoria durante l'invio, e il NAS scrive nel log a che punto è arrivato ogni invio. Un invio interrotto
+> si può riprendere per 48 ore invece di 12.
 
 ### Fixed
 - Large uploads from the iPhone stopped around 750 MB without any error, both in Safari and from the Home Screen
@@ -21,6 +22,11 @@ versions are described only here. Each version has a one-line Italian summary (`
   - after 2 connection errors any device drops to one file at a time until the end of the upload;
   - the 11 thumbnails (each decoded photo takes tens of MB) are removed and their memory released when the upload
     starts.
+
+- An upload left half-way could be resumed for 12 hours only; it is now kept for 48 hours (the half-sent files take
+  some GB on the SSD meanwhile).
+- Upload folders of finished 1.5.0 sessions were never removed by the hourly cleanup (the old `stato.json` counted
+  as an original); only complete originals (`0007`, …) count now.
 
 ### Added
 - Log line `upload progress` every 100 MB received per upload (and when the last file arrives), and `chunk

@@ -62,11 +62,23 @@ async fn shutdown_signal(cancel: CancellationToken) {
     cancel.cancel();
 }
 
+/// True if the folder still holds complete originals (named by their index, e.g. `0007`); a 1.5.0
+/// `stato.json` or a `.part` does not count.
 fn has_files(dir: &std::path::Path) -> bool {
     std::fs::read_dir(dir)
-        .map(|d| d.flatten().any(|e| e.path().is_file()))
+        .map(|d| {
+            d.flatten().any(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                e.path().is_file() && !name.is_empty() && name.chars().all(|c| c.is_ascii_digit())
+            })
+        })
         .unwrap_or(false)
 }
+
+/// An upload left half-way can be resumed (choosing the same photos again) for this long.
+const RESUME_WINDOW_HOURS: f64 = 48.0;
+/// Finished sessions are forgotten from memory after this long (they stay in the database).
+const FINISHED_MEMORY_HOURS: f64 = 12.0;
 
 /// Kept originals older than `GIORNI_NON_ARCHIVIATI` are deleted (one folder per upload).
 fn expire_kept(cfg: &Config) {
@@ -94,7 +106,7 @@ fn expire_kept(cfg: &Config) {
     }
 }
 
-/// Removes abandoned uploads after 12 hours, forgets finished sessions kept in memory and deletes
+/// Removes abandoned uploads after 48 hours, forgets finished sessions kept in memory and deletes
 /// kept originals past their time.
 async fn cleanup(app: Arc<App>) {
     loop {
@@ -106,13 +118,14 @@ async fn cleanup(app: Arc<App>) {
             let cfg = app.cfg.clone();
             let _ = tokio::task::spawn_blocking(move || expire_kept(&cfg)).await;
         }
-        let limit = session::now_secs() - 12.0 * 3600.0;
+        let now = session::now_secs();
         let old: Vec<(String, State)> = app
             .sessions()
             .values()
-            .filter(|s| {
-                s.created < limit
-                    && matches!(s.state, State::Uploading | State::Done | State::Failed)
+            .filter(|s| match s.state {
+                State::Uploading => s.created < now - RESUME_WINDOW_HOURS * 3600.0,
+                State::Done | State::Failed => s.created < now - FINISHED_MEMORY_HOURS * 3600.0,
+                _ => false,
             })
             .map(|s| (s.id.clone(), s.state))
             .collect();
