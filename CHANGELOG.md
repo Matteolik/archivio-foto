@@ -8,6 +8,24 @@ On every publish, GitHub Actions reads the first version below and creates the t
 and the image `ghcr.io/matteolik/archivio-foto:X.Y.Z` (and `:latest`). Releases exist from 1.5.0; older
 versions are described only here. Each version has a one-line Italian summary (`In breve`).
 
+## [2.0.4] – 2026-12-19
+
+> In breve: dall'iPhone gli invii grandi non dovrebbero più bloccarsi intorno ai 750 MB: un file alla volta, miniature
+> tolte dalla memoria durante l'invio, e il NAS scrive nel log a che punto è arrivato ogni invio.
+
+### Fixed
+- Large uploads from the iPhone stopped around 750 MB without any error, both in Safari and from the Home Screen
+  icon, while the same upload from a computer worked; the page itself froze, so even the 2-minute retry of 2.0.2
+  never ran. Most likely cause: Safari's per-page memory limit. Changes:
+  - on iPhone/iPad the page uploads one file at a time (computers keep `UPLOAD_PARALLEL`, default 3);
+  - after 2 connection errors any device drops to one file at a time until the end of the upload;
+  - the 11 thumbnails (each decoded photo takes tens of MB) are removed and their memory released when the upload
+    starts.
+
+### Added
+- Log line `upload progress` every 100 MB received per upload (and when the last file arrives), and `chunk
+  interrupted` when a chunk stops half-way: if a page stops again, the log shows whether data was still arriving.
+
 ## [2.0.3] – 2026-12-15
 
 > In breve: i file che non si riescono ad archiviare non si perdono più (restano sul NAS per 30 giorni), FFmpeg

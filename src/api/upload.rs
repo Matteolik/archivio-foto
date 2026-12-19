@@ -173,6 +173,7 @@ pub async fn chunk(
     drop(file);
     let received = file_size(&part);
     if remaining > 0 {
+        tracing::info!(session = %id, file = n, received, size, "chunk interrupted (the page resumes from here)");
         let mut r = error_with(
             StatusCode::BAD_REQUEST,
             "Caricamento interrotto.",
@@ -212,6 +213,7 @@ pub async fn chunk(
             .and_then(|v| v.trim().parse::<i64>().ok())
             .unwrap_or(0);
         let updated = app.update(&id, |s| {
+            let before: u64 = s.received.values().map(|r| r.size).sum();
             s.received.insert(
                 n,
                 Received {
@@ -225,9 +227,17 @@ pub async fn chunk(
                     publishing_size: None,
                 },
             );
-            s.received.len()
+            let after = before + size;
+            (s.received.len(), s.total as usize, before, after)
         });
-        arrived = updated.map(|(len, _)| len).unwrap_or(0);
+        if let Some(((len, total, before, after), _)) = updated {
+            arrived = len;
+            // One line every 100 MB per upload: if a page stops, the log shows whether data was still arriving.
+            const STEP: u64 = 100 * 1024 * 1024;
+            if after / STEP > before / STEP || len == total {
+                tracing::info!(session = %id, files = len, total, mb = after / (1024 * 1024), "upload progress");
+            }
+        }
         app.save(&id).await;
     } else if received > size {
         let _ = tokio::fs::remove_file(&part).await;

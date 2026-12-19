@@ -131,7 +131,11 @@ progress { margin:16px 0 10px; height:6px; } progress::-webkit-progress-bar { ba
 <script>
 const $ = id => document.getElementById(id);
 const PEZZO = 8 * 1024 * 1024;   // i file partono a pezzi da 8 MB: se la linea cade si riprende da li'
-const INSIEME = Math.max(1, Math.min(8, Number("{{UPLOAD_PARALLEL}}") || 3));  // file inviati in parallelo (UPLOAD_PARALLEL)
+// file inviati in parallelo (UPLOAD_PARALLEL). Su iPhone/iPad uno alla volta: Safari ha poca memoria per pagina
+// e con invii grandi la pagina si bloccava (sempre intorno ai 750 MB)
+const SU_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const INSIEME = SU_IOS ? 1 : Math.max(1, Math.min(8, Number("{{UPLOAD_PARALLEL}}") || 3));
+let limite = INSIEME, erroriLinea = 0;   // con la linea instabile si scende a un file alla volta
 let foto = [], invio = null, attivo = false, finiti = new Set(), inviati = [];
 // invio interrotto (pagina chiusa o file non piu' leggibili): si riprende riscegliendo le stesse foto
 let ripresa = null;   // { id, nome, elenco: [[nome, dimensione], ...] }
@@ -450,6 +454,7 @@ async function inviaFile(i) {
       await quandoVisibile();               // pagina sospesa da iOS: si riprende al ritorno
       if (!(await leggibile(f, da))) throw new Illeggibile(`l'iPhone non dà più accesso a «${f.name}»`);
       if (++errori > 15) throw e;
+      if (++erroriLinea >= 2) limite = 1;
       $("dettaglio").textContent = `Linea persa, riprovo (${errori}/15)…`;
       await pausa(Math.min(30, 2 * errori) * 1000);
       chiesto = false;
@@ -458,6 +463,9 @@ async function inviaFile(i) {
 }
 
 async function carica() {
+  // le miniature non servono piu': via dalla pagina e dalla memoria (ogni foto decodificata pesa decine di MB)
+  urlAnteprime.forEach(u => URL.revokeObjectURL(u)); urlAnteprime = [];
+  $("anteprima").innerHTML = "";
   mostra("avanzamento"); $("riprova").classList.add("nascosto");
   attivo = true; schermoAcceso(true);
   const tot = foto.reduce((a, f) => a + f.size, 0);
@@ -480,14 +488,14 @@ async function carica() {
   let ultimoFatti = 0;
   const orologio = setInterval(mostraAvanzamento, 700);
   mostraAvanzamento();
-  async function lavoratore() {
-    while (daFare.length && !fermo) {
+  async function lavoratore(k) {
+    while (daFare.length && !fermo && k < limite) {
       const i = daFare.shift();
       try { await inviaFile(i); finiti.add(i); }
       catch (e) { fermo = fermo || e; daFare.unshift(i); }
     }
   }
-  await Promise.all(Array.from({ length: INSIEME }, lavoratore));
+  await Promise.all(Array.from({ length: INSIEME }, (_, k) => lavoratore(k)));
   clearInterval(orologio);
   try {
     if (fermo) throw fermo;
