@@ -101,6 +101,9 @@ pub struct Session {
     pub message: String,
     /// Creation time, seconds since the epoch (`creata`).
     pub created: f64,
+    /// Last time a piece of a file arrived (0 = never, or saved before 2.0.5).
+    #[serde(default)]
+    pub last_activity: f64,
     /// The destination folder was prepared (`avviata`).
     #[serde(default)]
     pub started: bool,
@@ -143,6 +146,7 @@ impl Session {
             detail: String::new(),
             message: String::new(),
             created: now_secs(),
+            last_activity: 0.0,
             started: false,
             renamed: false,
             kept: None,
@@ -275,6 +279,7 @@ impl LegacySession {
             created: self.creata,
             started: self.avviata,
             renamed: self.rinominata,
+            last_activity: 0.0,
             resumed: state == State::Queued,
             finished: None,
             kept: None,

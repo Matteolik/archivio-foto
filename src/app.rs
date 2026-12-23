@@ -61,6 +61,18 @@ impl App {
         Some((r, s.clone()))
     }
 
+    /// Sends a Telegram message; if it cannot be delivered now it is kept and retried for 24 hours.
+    pub async fn notify(&self, text: &str) {
+        if self.telegram.send(text).await {
+            return;
+        }
+        let (db, text) = (self.db.clone(), text.to_string());
+        match tokio::task::spawn_blocking(move || db.outbox_add(&text)).await {
+            Ok(Ok(())) => tracing::info!("Telegram message kept, will be retried"),
+            _ => tracing::error!("Telegram message lost: could not be saved"),
+        }
+    }
+
     /// Live progress line (memory only).
     pub fn set_detail(&self, id: &str, text: String) {
         if let Some(s) = self.sessions().get_mut(id) {

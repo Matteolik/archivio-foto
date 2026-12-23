@@ -90,7 +90,7 @@ pub async fn run(app: Arc<App>, mut queue: mpsc::UnboundedReceiver<String>) {
                     text.push('\n');
                     text.push_str(&k);
                 }
-                app.telegram.send(&text).await;
+                app.notify(&text).await;
                 finish(&app, &id).await;
             }
             Ok(()) => finish(&app, &id).await,
@@ -122,7 +122,7 @@ async fn finish(app: &App, id: &str) {
 /// Originals still in the upload folder were not archived (failed, stopped archive): they are moved,
 /// with their original names, to `non-archiviati/<name> - <id>/` and kept for `GIORNI_NON_ARCHIVIATI`.
 /// Archived files and duplicates were already removed, so whatever is left is exactly what is missing.
-fn keep_leftovers(app: &App, id: &str) {
+pub fn keep_leftovers(app: &App, id: &str) {
     let Some(s) = app.snapshot(id) else { return };
     let folder = format!("{} - {}", s.name.replace(['/', '\\'], "_"), id);
     let dest = app.cfg.kept_dir().join(&folder);
@@ -148,7 +148,7 @@ fn keep_leftovers(app: &App, id: &str) {
 }
 
 /// The line added to the messages when originals were kept.
-fn kept_line(app: &App, kept: &(u32, String)) -> String {
+pub fn kept_line(app: &App, kept: &(u32, String)) -> String {
     format!(
         "📁 {} originali non archiviati tenuti sul NAS in in-arrivo/{} (per {} giorni)",
         kept.0, kept.1, app.cfg.kept_days
@@ -242,7 +242,31 @@ async fn analyse(app: &App, id: &str) -> Result<Vec<Item>, Failure> {
     Ok(items)
 }
 
-/// Creates or reuses the destination folder. After a restart, removes half-written temp files.
+/// Our temporary files: `.<session>_<index>.<anything>` (`.parziale`, and the intermediate `.raw.tiff`
+/// and `.rot.v` of a conversion interrupted by a power cut).
+fn is_temp_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() > 19
+        && b[0] == b'.'
+        && crate::api::is_session_id(name.get(1..13).unwrap_or(""))
+        && b[13] == b'_'
+        && b[14..18].iter().all(u8::is_ascii_digit)
+        && b[18] == b'.'
+}
+
+/// Only one session converts at a time, so any temporary file found before starting is a leftover.
+fn remove_temp_files(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if is_temp_name(&e.file_name().to_string_lossy()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Creates or reuses the destination folder and removes leftover temporary files.
 fn prepare_folder(app: &App, id: &str) -> Result<String, Failure> {
     let s = app
         .snapshot(id)
@@ -252,11 +276,6 @@ fn prepare_folder(app: &App, id: &str) -> Result<String, Failure> {
     let name = if s.started {
         let folder = photos.join(&s.name);
         std::fs::create_dir_all(&folder)?;
-        for e in std::fs::read_dir(&folder)?.flatten() {
-            if e.file_name().to_string_lossy().ends_with(".parziale") {
-                let _ = std::fs::remove_file(e.path());
-            }
-        }
         s.name.clone()
     } else {
         match naming::find_folder(photos, &s.name) {
@@ -285,6 +304,7 @@ fn prepare_folder(app: &App, id: &str) -> Result<String, Failure> {
     if !storage::is_within(photos, &photos.join(&name)) {
         return Err(Failure::Fatal("cartella fuori dall'archivio".into()));
     }
+    remove_temp_files(&photos.join(&name));
     app.update(id, |s| {
         s.folder_display = format!("{}/{}", app.cfg.display_root, name);
         s.name = name.clone();
@@ -403,9 +423,8 @@ fn spawn_conversion(app: &Arc<App>, id: &str, item: &Item, temp: PathBuf) -> Joi
         // Check the result before it can be published.
         let result = match result {
             Ok(()) => match &kind {
-                Kind::Video(info) => {
-                    video::check_output(&temp, info, app.cfg.video_max_side, &app.cancel).await
-                }
+                // Already checked by `video::convert`, which can still retry in software.
+                Kind::Video(_) => Ok(()),
                 _ => {
                     let (t, s, copied) = (temp.clone(), src.clone(), matches!(kind, Kind::Jpeg));
                     tokio::task::spawn_blocking(move || media::check_photo(&t, &s, copied))
@@ -431,7 +450,15 @@ fn spawn_conversion(app: &Arc<App>, id: &str, item: &Item, temp: PathBuf) -> Joi
 }
 
 async fn execute(app: &Arc<App>, id: &str) -> Result<(), Failure> {
-    app.change(id, |s| s.state = State::Converting).await;
+    let before = app
+        .change(id, |s| s.state = State::Converting)
+        .await
+        .ok_or(Failure::Fatal("sessione sparita".into()))?;
+    if before.started {
+        // Before listing the files still to do, or an already published one would count as a duplicate.
+        let folder = app.cfg.photos_dir.join(&before.name);
+        reconcile_publishing(app, id, &folder, &before.name).await;
+    }
     let items = analyse(app, id).await?;
     // Remember fingerprints: needed to reconcile a publish interrupted by a crash.
     app.update(id, |s| {
@@ -444,7 +471,6 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<(), Failure> {
     let name = prepare_folder(app, id)?;
     app.save(id).await;
     let folder = app.cfg.photos_dir.join(&name);
-    reconcile_publishing(app, id, &folder, &name).await;
 
     // Fingerprints of this archive (learning the JPEGs already there the first time).
     let index = {
@@ -642,7 +668,7 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<(), Failure> {
         s.state = State::Done;
         s.message = message.clone();
     });
-    app.telegram.send(&message).await;
+    app.notify(&message).await;
     Ok(())
 }
 
@@ -694,6 +720,17 @@ pub fn summary_message(s: &crate::session::Session) -> String {
 mod tests {
     use super::*;
     use crate::session::{Mode, Session};
+
+    #[test]
+    fn temp_names() {
+        assert!(is_temp_name(".0123456789ab_0001.parziale"));
+        assert!(is_temp_name(".0123456789ab_0001.raw.tiff"));
+        assert!(is_temp_name(".0123456789ab_0001.rot.v"));
+        assert!(!is_temp_name("Budapest_001.jpg"));
+        assert!(!is_temp_name(".DS_Store"));
+        assert!(!is_temp_name(".0123456789ab_0001"));
+        assert!(!is_temp_name(".àààààààààààà_0001.x"));
+    }
 
     #[test]
     fn message_matches_1_5_0() {

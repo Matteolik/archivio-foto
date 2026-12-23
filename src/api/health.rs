@@ -1,6 +1,7 @@
 //! Page, icon, manifest and health check.
 
 use super::Shared;
+use crate::archive::storage;
 use axum::extract::State;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -29,21 +30,32 @@ pub async fn manifest() -> Response {
         .into_response()
 }
 
-/// `200 ok` if the photo folder exists and is writable.
+/// `200 ok` if photos can be archived: photo folder writable, database writable, and enough free
+/// space on the SSD to accept uploads (`MIN_LIBERO_GB`).
 pub async fn health(State(app): State<Shared>) -> Response {
-    let dir = app.cfg.photos_dir.clone();
-    let ok = tokio::task::spawn_blocking(move || {
-        dir.is_dir() && nix::unistd::access(&dir, nix::unistd::AccessFlags::W_OK).is_ok()
+    let problem = tokio::task::spawn_blocking(move || {
+        let photos = &app.cfg.photos_dir;
+        if !photos.is_dir() || nix::unistd::access(photos, nix::unistd::AccessFlags::W_OK).is_err()
+        {
+            Some("cartella foto non scrivibile")
+        } else if !app.db.writable() {
+            Some("database non scrivibile")
+        } else if storage::free_bytes(&app.cfg.upload_dir) < app.cfg.min_free_bytes() {
+            Some("spazio quasi finito sul disco delle app")
+        } else {
+            None
+        }
     })
     .await
-    .unwrap_or(false);
-    let (status, body) = if ok {
-        (StatusCode::OK, "ok")
-    } else {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "cartella foto non scrivibile",
-        )
+    .unwrap_or(Some("controllo non riuscito"));
+    let (status, body) = match problem {
+        None => (StatusCode::OK, "ok"),
+        Some(p) => (StatusCode::SERVICE_UNAVAILABLE, p),
     };
-    (status, [(header::CONTENT_TYPE, "text/plain")], body).into_response()
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        body,
+    )
+        .into_response()
 }

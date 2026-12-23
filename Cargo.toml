@@ -1,6 +1,6 @@
 [package]
 name = "archivio-foto"
-version = "2.0.4"
+version = "2.0.5"
 edition = "2021"
 rust-version = "1.89"
 description = "Archivio Foto: photos and videos from the iPhone to the NAS"

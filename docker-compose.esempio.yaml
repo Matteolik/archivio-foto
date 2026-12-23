@@ -22,6 +22,8 @@ services:
       # - VIDEO_PIPELINE=hybrid         # hybrid | gpu — gpu only after the colour check in docs/BENCHMARK.md
       # - VIDEO_THREADS=0               # x264 threads, 0 = automatic
       # - GIORNI_NON_ARCHIVIATI=30      # days originals that could not be archived are kept
+      # - ORE_RIPRESA=48                # hours an interrupted upload can be resumed
+      # - INDIRIZZI_CONSENTITI=         # only for a public domain, e.g. foto.example.org
     volumes:
       - /volume3/docker/archivio-foto/in-arrivo:/in-arrivo
       - /volume1/Archivio/Foto:/foto

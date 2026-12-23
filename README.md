@@ -38,6 +38,8 @@ never in this repository.
 | `VIDEO_PIPELINE` | hybrid | `hybrid` (CPU decode and filters, GPU encode) or `gpu` (decode, OpenCL tone mapping, resize and encode on the GPU; tested at startup, CPU fallback per file) |
 | `VIDEO_THREADS` | 0 | x264 threads (0 = FFmpeg decides) |
 | `GIORNI_NON_ARCHIVIATI` | 30 | days the originals that could not be archived are kept in `/in-arrivo/non-archiviati/` |
+| `ORE_RIPRESA` | 48 | hours after its last piece during which an interrupted upload can be resumed; then what arrived is kept in `non-archiviati/` |
+| `INDIRIZZI_CONSENTITI` | | extra host names (comma separated) the page may be opened from; IP addresses, single names, `.internal`, `.local`, `.lan`, `.home.arpa` and `.ts.net` always work |
 | `MAX_FILE_MB` / `MAX_FOTO` | 4096 / 500 | per-file size and files per upload |
 | `MIN_LIBERO_GB` | 5 | free space to keep on the `/in-arrivo` disk |
 | `TELEGRAM_TOKEN` / `TELEGRAM_CHAT_ID` | – | notifications (optional) |

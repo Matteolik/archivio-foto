@@ -7,6 +7,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # reqwest 0.13 renamed its TLS features and brings aws-lc (C build): not wanted, and it made the whole
+    # group fail, so no other update was proposed. Advisories on 0.12 are still caught by cargo-deny.
+    ignore:
+      - dependency-name: reqwest
+        versions: [">=0.13"]
     groups:
       rust:
         patterns: ["*"]

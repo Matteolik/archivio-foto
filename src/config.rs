@@ -72,6 +72,10 @@ pub struct Config {
     pub video_threads: u32,
     /// Originals that could not be archived are kept this many days (`GIORNI_NON_ARCHIVIATI`).
     pub kept_days: u32,
+    /// An upload left half-way can be resumed for this long after its last activity (`ORE_RIPRESA`).
+    pub resume_hours: f64,
+    /// Extra host names the page may be opened from (`INDIRIZZI_CONSENTITI`, comma separated).
+    pub allowed_hosts: Vec<String>,
     pub video_workers: usize,
     pub image_workers: usize,
     /// Conversions running at the same time, photos and videos together (`MAX_CONVERSIONS`).
@@ -124,6 +128,12 @@ impl Config {
                 .map_err(|e| anyhow::anyhow!(e))?,
             video_threads: parse::<u32>("VIDEO_THREADS", 0)?.min(16),
             kept_days: parse::<u32>("GIORNI_NON_ARCHIVIATI", 30)?.max(1),
+            resume_hours: parse::<f64>("ORE_RIPRESA", 48.0)?.max(0.0),
+            allowed_hosts: var("INDIRIZZI_CONSENTITI", "")
+                .split(',')
+                .map(|h| h.trim().to_ascii_lowercase())
+                .filter(|h| !h.is_empty())
+                .collect(),
             video_workers: parse::<usize>("VIDEO_WORKERS", 1)?.max(1),
             image_workers: parse::<usize>("IMAGE_WORKERS", 1)?.max(1),
             // Measured: a 48 MP HEIC (~530 MB) and a 4K HDR video (~660 MB) together peak at ~900 MB,

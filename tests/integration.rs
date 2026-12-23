@@ -755,3 +755,384 @@ async fn copy_of_a_failed_file_is_not_skipped_as_duplicate() {
         .join(format!("Copie - {id}"));
     assert_eq!(listing(&kept), ["g_rotta (2).heic", "g_rotta.heic"]);
 }
+
+fn db(root: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(root.join("arrivo/archivio.db")).expect("db")
+}
+
+/// A tiny Telegram: answers 500 to the first `failures` messages, then 200; returns the texts received.
+fn fake_telegram(failures: usize) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let out = seen.clone();
+    std::thread::spawn(move || {
+        for (i, stream) in listener.incoming().flatten().enumerate() {
+            let mut stream = stream;
+            let mut data = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                data.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&data).to_string();
+                let done = text.split_once("\r\n\r\n").is_some_and(|(h, b)| {
+                    h.lines()
+                        .find_map(|l| {
+                            l.to_lowercase()
+                                .strip_prefix("content-length: ")
+                                .map(str::to_string)
+                        })
+                        .and_then(|l| l.parse::<usize>().ok())
+                        .is_some_and(|l| b.len() >= l)
+                });
+                if n == 0 || done {
+                    break;
+                }
+            }
+            let body = String::from_utf8_lossy(&data);
+            let body = body.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
+            let text = form_urlencoded::parse(body.as_bytes())
+                .find(|(k, _)| k == "text")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let status = if i < failures { "500 Error" } else { "200 OK" };
+            if i >= failures {
+                out.lock().expect("lock").push(text);
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+        }
+    });
+    (url, seen)
+}
+
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !f() {
+        assert!(Instant::now() < deadline, "timeout: {what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn abandoned_upload_keeps_what_arrived_and_tells_telegram() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (url, seen) = fake_telegram(0);
+    let env = [
+        ("TELEGRAM_TOKEN", "1:x"),
+        ("TELEGRAM_CHAT_ID", "1"),
+        ("TELEGRAM_API_URL", url.as_str()),
+    ];
+    let mut s = Server::start(dir.path(), &env);
+    let (_, r) = new_session(&s, "America", "nuova", 3).await;
+    let id = r["id"].as_str().expect("id").to_string();
+    upload(&s, &id, 0, &fixture("a_jpeg_orient6.jpg"), 1 << 20).await;
+    std::fs::write(dir.path().join(format!("arrivo/{id}/0001.parte")), b"half").expect("part");
+    // Still inside the window: a restart changes nothing.
+    s = s.crash_and_restart();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(get(&s, &format!("/api/stato/{id}")).await.0, 200);
+    s.env.push(("ORE_RIPRESA".into(), "0".into()));
+    let s = s.crash_and_restart();
+    until("Telegram message", || {
+        !seen.lock().expect("lock").is_empty()
+    })
+    .await;
+    let text = seen.lock().expect("lock")[0].clone();
+    assert!(text.contains("«America» è rimasto a metà"), "{text}");
+    assert!(text.contains("(1 di 3 file arrivati)"), "{text}");
+    let kept = dir
+        .path()
+        .join(format!("arrivo/non-archiviati/America - {id}"));
+    assert_eq!(listing(&kept), ["a_jpeg_orient6.jpg"]);
+    assert_eq!(
+        std::fs::read(kept.join("a_jpeg_orient6.jpg")).expect("kept"),
+        std::fs::read(fixture("a_jpeg_orient6.jpg")).expect("fixture")
+    );
+    assert!(!dir.path().join("arrivo").join(&id).exists());
+    assert_eq!(get(&s, &format!("/api/stato/{id}")).await.0, 404);
+}
+
+#[tokio::test]
+async fn undelivered_telegram_messages_survive_a_restart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (url, seen) = fake_telegram(1);
+    let env = [
+        ("TELEGRAM_TOKEN", "1:x"),
+        ("TELEGRAM_CHAT_ID", "1"),
+        ("TELEGRAM_API_URL", url.as_str()),
+    ];
+    let s = Server::start(dir.path(), &env);
+    let (_, r) = new_session(&s, "Posta", "nuova", 1).await;
+    let id = r["id"].as_str().expect("id").to_string();
+    upload(&s, &id, 0, &fixture("h_testo.txt"), 1 << 20).await;
+    archive_and_wait(&s, &id).await;
+    until("message saved", || {
+        db(dir.path())
+            .query_row("SELECT count(*) FROM outbox", [], |r| r.get::<_, i64>(0))
+            .is_ok_and(|n| n == 1)
+    })
+    .await;
+    assert!(seen.lock().expect("lock").is_empty());
+    let _s = s.crash_and_restart();
+    until("message delivered", || {
+        seen.lock().expect("lock").len() == 1
+    })
+    .await;
+    assert!(seen.lock().expect("lock")[0].contains("«Posta»"));
+    until("outbox empty", || {
+        db(dir.path())
+            .query_row("SELECT count(*) FROM outbox", [], |r| r.get::<_, i64>(0))
+            .is_ok_and(|n| n == 0)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn archives_what_has_arrived_and_names_the_missing() {
+    if !tools_available() {
+        eprintln!("media tools missing: test skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let s = Server::start(dir.path(), &[]);
+    let (_, r) = new_session(&s, "Parziale", "nuova", 3).await;
+    let id = r["id"].as_str().expect("id").to_string();
+    let url = s.url(&format!("/api/archivia/{id}?parziale=1"));
+    let body = json!({"nomi": ["uno.heic", "due.jpg", "tre.mov"]})
+        .to_string()
+        .into_bytes();
+    let (code, _) = call(reqwest::Method::POST, &url, Some(body.clone()), &[]).await;
+    assert_eq!(code, 400, "nothing arrived yet");
+    // The middle one only: indexes must not shift.
+    upload(&s, &id, 1, &fixture("a_jpeg_orient6.jpg"), 1 << 20).await;
+    let (code, _) = call(
+        reqwest::Method::POST,
+        &s.url(&format!("/api/archivia/{id}")),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(code, 400, "the normal way still wants every file");
+    let (code, r) = call(reqwest::Method::POST, &url, Some(body), &[]).await;
+    assert_eq!(code, 200, "{r}");
+    let st = wait(&s, &id).await;
+    assert_eq!(st["stato"], "fatto", "{st}");
+    assert_eq!(
+        (st["totale"].clone(), st["fatte"].clone()),
+        (json!(1), json!(1))
+    );
+    assert_eq!(
+        st["errori"],
+        json!([
+            "uno.heic: mai arrivato al NAS",
+            "tre.mov: mai arrivato al NAS"
+        ])
+    );
+    assert_eq!(listing(&s.photos().join("Parziale")), ["Parziale_001.jpg"]);
+}
+
+#[tokio::test]
+async fn complete_part_left_by_a_restart_is_closed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let s = Server::start(dir.path(), &[]);
+    let (_, r) = new_session(&s, "Chiusura", "nuova", 1).await;
+    let id = r["id"].as_str().expect("id").to_string();
+    let src = fixture("a_jpeg_orient6.jpg");
+    std::fs::copy(&src, dir.path().join(format!("arrivo/{id}/0000.parte"))).expect("copy");
+    let s = s.crash_and_restart();
+    let size = std::fs::metadata(&src).expect("meta").len();
+    let short = s.url(&format!("/api/foto/{id}/0?da={}&totale={size}", size - 1));
+    let (code, _) = call(reqwest::Method::PUT, &short, Some(vec![]), &[]).await;
+    assert_eq!(code, 400, "an empty piece is valid only at the end");
+    upload(&s, &id, 0, &src, 1 << 20).await; // sends the empty piece, like the page
+    let (_, p) = get(&s, &format!("/api/foto/{id}/0")).await;
+    assert_eq!(p["completo"], json!(true));
+}
+
+/// Rewrites the saved session as if the power went off while converting file 0.
+fn pretend_converting(root: &Path, id: &str, publishing: Option<(&str, u64, String)>) {
+    let c = db(root);
+    let data: String = c
+        .query_row("SELECT data FROM sessions WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .expect("session");
+    let mut v: Value = serde_json::from_str(&data).expect("json");
+    v["state"] = json!("conversione");
+    v["started"] = json!(true);
+    if let Some((name, size, sha)) = publishing {
+        v["received"]["0"]["publishing"] = json!(name);
+        v["received"]["0"]["publishing_size"] = json!(size);
+        v["received"]["0"]["sha256"] = json!(sha);
+    }
+    c.execute(
+        "UPDATE sessions SET state = 'conversione', data = ?2 WHERE id = ?1",
+        [id, &v.to_string()],
+    )
+    .expect("update");
+}
+
+#[tokio::test]
+async fn crash_while_publishing_is_not_reported_as_duplicate_and_leaves_no_temp_files() {
+    if !tools_available() {
+        eprintln!("media tools missing: test skipped");
+        return;
+    }
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut s = Server::start(dir.path(), &[]);
+    let (_, r) = new_session(&s, "Crash", "nuova", 1).await;
+    let id = r["id"].as_str().expect("id").to_string();
+    let src = fixture("a_jpeg_orient6.jpg");
+    upload(&s, &id, 0, &src, 1 << 20).await;
+    let _ = s.child.kill();
+    let _ = s.child.wait();
+    let bytes = std::fs::read(&src).expect("fixture");
+    let sha = hex::encode(Sha256::digest(&bytes));
+    pretend_converting(
+        dir.path(),
+        &id,
+        Some(("Crash_001.jpg", bytes.len() as u64, sha)),
+    );
+    let folder = s.photos().join("Crash");
+    std::fs::create_dir_all(&folder).expect("mkdir");
+    std::fs::write(folder.join("Crash_001.jpg"), &bytes).expect("published");
+    for e in ["parziale", "raw.tiff", "rot.v"] {
+        std::fs::write(folder.join(format!(".{id}_0000.{e}")), b"x").expect("temp");
+    }
+    std::fs::write(folder.join(".DS_Store"), b"x").expect("other hidden file");
+    let s = s.crash_and_restart();
+    let st = wait(&s, &id).await;
+    assert_eq!(st["stato"], "fatto", "{st}");
+    assert_eq!(
+        (st["fatte"].clone(), st["doppioni"].clone()),
+        (json!(1), json!(0))
+    );
+    assert_eq!(listing(&folder), [".DS_Store", "Crash_001.jpg"]);
+}
+
+#[tokio::test]
+async fn truncated_video_is_converted_again_in_software() {
+    if !tools_available() {
+        eprintln!("media tools missing: test skipped");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let real = Command::new("sh")
+        .args(["-c", "command -v ffmpeg"])
+        .output()
+        .expect("ffmpeg");
+    let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
+    let video = dir.path().join("clip.mp4");
+    assert!(Command::new(&real)
+        .args([
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x180:rate=25",
+            "-t",
+            "4"
+        ])
+        .args([
+            "-c:v",
+            "libx264",
+            "-g",
+            "5",
+            "-profile:v",
+            "high",
+            "-pix_fmt",
+            "yuv420p"
+        ])
+        .arg(&video)
+        .status()
+        .is_ok_and(|s| s.success()));
+    // An FFmpeg whose first attempt (stream copy) "succeeds" with a truncated file.
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).expect("mkdir");
+    let fake = bin.join("ffmpeg");
+    std::fs::write(
+        &fake,
+        format!("#!/bin/bash\ncase \" $* \" in *\" -c copy \"*) a=(\"$@\"); n=${{#a[@]}}; exec {real} \"${{a[@]:0:n-1}}\" -t 0.2 \"${{a[n-1]}}\";; esac\nexec {real} \"$@\"\n"),
+    )
+    .expect("write");
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let s = Server::start(dir.path(), &[("PATH", &path)]);
+    let (_, r) = new_session(&s, "Video", "nuova", 1).await;
+    let id = r["id"].as_str().expect("id").to_string();
+    upload(&s, &id, 0, &video, 1 << 20).await;
+    let st = archive_and_wait(&s, &id).await;
+    assert_eq!(st["errori"], json!([]), "{st}");
+    let out = s.photos().join("Video/Video_001.mp4");
+    let d: f64 = exif_tag(&out, "Duration").parse().expect("duration");
+    assert!((d - 4.0).abs() < 0.3, "{d}");
+}
+
+#[tokio::test]
+async fn orphan_folders_keep_only_whole_originals() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let orphan = dir.path().join("arrivo/0123456789ab");
+    std::fs::create_dir_all(&orphan).expect("mkdir");
+    std::fs::write(orphan.join("0000"), b"whole").expect("write");
+    std::fs::write(orphan.join("0001.parte"), b"half").expect("write");
+    let _s = Server::start(dir.path(), &[]);
+    let kept = dir
+        .path()
+        .join("arrivo/non-archiviati/recuperati - 0123456789ab");
+    assert_eq!(listing(&kept), ["0000"]);
+    assert!(!orphan.exists());
+}
+
+#[tokio::test]
+async fn other_sites_cannot_use_the_api_and_health_sees_a_full_disk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let s = Server::start(dir.path(), &[]);
+    let body = json!({"nome": "X", "modo": "nuova", "totale": 1})
+        .to_string()
+        .into_bytes();
+    let url = s.url("/api/sessione");
+    let post = |h: &'static [(&'static str, &'static str)]| {
+        call(reqwest::Method::POST, &url, Some(body.clone()), h)
+    };
+    assert_eq!(post(&[("origin", "http://evil.example")]).await.0, 403);
+    assert_eq!(
+        post(&[("host", "evil.example"), ("origin", "http://evil.example")])
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        post(&[
+            ("host", "foto.internal"),
+            ("origin", "http://foto.internal")
+        ])
+        .await
+        .0,
+        200
+    );
+    let ip: &[(&str, &str)] = &[
+        ("host", "192.168.1.12:8077"),
+        ("origin", "http://192.168.1.12:8077"),
+    ];
+    assert_eq!(post(ip).await.0, 200);
+    let ts: &[(&str, &str)] = &[
+        ("host", "100.100.1.2:8077"),
+        ("origin", "http://100.100.1.2:8077"),
+    ];
+    assert_eq!(post(ts).await.0, 200);
+    assert_eq!(get(&s, "/salute").await.0, 200);
+    let full = Server::start(dir.path(), &[("MIN_LIBERO_GB", "99999999")]);
+    let (code, text) = get(&full, "/salute").await;
+    assert_eq!(code, 503);
+    assert!(text.as_str().unwrap_or("").contains("spazio"), "{text}");
+}

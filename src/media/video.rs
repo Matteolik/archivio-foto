@@ -707,7 +707,7 @@ async fn run_watched(
 
 /// Checks a converted video before it is published: readable, H.264, within the size limit,
 /// same duration as the original (within 1 s or 1%), audio kept when the original had it.
-pub async fn check_output(
+async fn check_output(
     dst: &Path,
     source: &VideoInfo,
     max_side: u32,
@@ -760,23 +760,38 @@ pub async fn convert(
     } else {
         ffmpeg_args(src, dst, info, cfg, p, encoder)
     };
-    match run_ffmpeg(&first, info.duration, progress, cancel).await {
+    // FFmpeg can exit with 0 and still leave a truncated or wrong file (a GPU driver hiccup): the
+    // result is checked here, where the software encoder can still have a go.
+    match run_checked(&first, dst, info, cfg, progress, cancel).await {
         Ok(()) => return Ok(p),
-        Err(RunError::Cancelled) => return Err("interrotto".into()),
-        Err(e) if p == Plan::Encode && encoder == Encoder::Software => {
-            return Err(format!("video non convertito: {e}"));
-        }
+        Err(_) if cancel.is_cancelled() => return Err("interrotto".into()),
+        Err(e) if p == Plan::Encode && encoder == Encoder::Software => return Err(e),
         Err(e) => {
             tracing::warn!(error = %e, ?p, gpu, encoder = encoder.name(), "falling back to software encoding")
         }
     }
     let _ = std::fs::remove_file(dst);
     let second = ffmpeg_args(src, dst, info, cfg, Plan::Encode, Encoder::Software);
-    match run_ffmpeg(&second, info.duration, progress, cancel).await {
+    match run_checked(&second, dst, info, cfg, progress, cancel).await {
         Ok(()) => Ok(Plan::Encode),
-        Err(RunError::Cancelled) => Err("interrotto".into()),
-        Err(e) => Err(format!("video non convertito: {e}")),
+        Err(_) if cancel.is_cancelled() => Err("interrotto".into()),
+        Err(e) => Err(e),
     }
+}
+
+/// One FFmpeg run plus the check of its result.
+async fn run_checked(
+    a: &[OsString],
+    dst: &Path,
+    info: &VideoInfo,
+    cfg: &Config,
+    progress: &(dyn Fn(u32) + Send + Sync),
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    run_ffmpeg(a, info.duration, progress, cancel)
+        .await
+        .map_err(|e| format!("video non convertito: {e}"))?;
+    check_output(dst, info, cfg.video_max_side, cancel).await
 }
 
 #[cfg(test)]

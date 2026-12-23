@@ -8,6 +8,35 @@ On every publish, GitHub Actions reads the first version below and creates the t
 and the image `ghcr.io/matteolik/archivio-foto:X.Y.Z` (and `:latest`). Releases exist from 1.5.0; older
 versions are described only here. Each version has a one-line Italian summary (`In breve`).
 
+## [2.0.5] – 2026-12-23
+
+> In breve: un invio lasciato a metà non si perde più in silenzio, un file problematico non blocca più tutti gli altri,
+> un video convertito male viene rifatto col processore, e i messaggi Telegram non recapitati vengono ritentati.
+
+### Fixed
+- **Uploads left half-way were deleted after 48 hours, complete originals included, without a word.** They now go to
+  `non-archiviati/` and Telegram says how many and where. The 48 hours (`ORE_RIPRESA`) count from the last piece
+  received, not from the start of the upload.
+- **One bad file blocked the whole upload.** Files over `MAX_FILE_MB` are left out when chosen, with a notice; when an
+  upload stops, "Archivia quelli arrivati" archives what is on the NAS and lists the rest by name
+  (`POST /api/archivia/{id}?parziale=1`).
+- **A converted video that FFmpeg reported as fine but failed our check was discarded** without trying software
+  encoding. The check is now part of the conversion, so every hardware or copy failure falls back to software.
+- A restart between the last byte of a file and its closing made that file impossible to complete (400 on the empty
+  piece). The file is now closed, in a task that a dropped connection cannot interrupt.
+- Intermediate files of a conversion cut by a power loss (`.raw.tiff`, `.rot.v`) stayed hidden in the archive.
+- After a crash during publishing the file was also counted as "già presente" in the final message.
+- Half-received `.parte` files in orphan folders were kept as if they were originals.
+- Page: an upload no longer on the NAS left a screen without buttons; a NAS not answering for a while made the page
+  forget the upload; one unstable upload kept later ones at one file at a time.
+- Dependabot: reqwest 0.13 (not wanted, see 2.0.3) made the whole Rust group fail, so no update was proposed.
+
+### Added
+- Telegram messages that cannot be delivered are saved and retried every 5 minutes for 24 hours, also after a restart.
+- The API answers only its own page: `Origin` must match the host, and the host must be an IP address, a local name or
+  one listed in `INDIRIZZI_CONSENTITI` (against cross-site requests and DNS rebinding).
+- `/salute` also checks that the database is writable and that the SSD has `MIN_LIBERO_GB` free.
+
 ## [2.0.4] – 2026-12-19
 
 > In breve: dall'iPhone gli invii grandi non dovrebbero più bloccarsi intorno ai 750 MB: un file alla volta, miniature

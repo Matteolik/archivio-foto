@@ -12,7 +12,7 @@ answers the 1.x compose healthcheck (`scripts/python-healthcheck-compat`); the N
   messages), the `> In breve: …` line under each changelog version, `docs/GUIDA-NAS.md`.
 - **Must stay Italian (contract with the NAS and with pages already open on iPhones):** API paths, JSON field names,
   headers `X-Nome-File` / `X-Ultima-Modifica`, environment variables (`QUALITA_JPEG`, `VIDEO_MAX_LATO`, `MAX_FILE_MB`,
-  `MAX_FOTO`, `MIN_LIBERO_GB`, `CARTELLA_FOTO`, `CARTELLA_ARRIVO`, `PORTA`, `VERSIONE`, `TELEGRAM_*`), volume paths
+  `MAX_FOTO`, `MIN_LIBERO_GB`, `ORE_RIPRESA`, `INDIRIZZI_CONSENTITI`, `CARTELLA_FOTO`, `CARTELLA_ARRIVO`, `PORTA`, `VERSIONE`, `TELEGRAM_*`), volume paths
   `/foto` and `/in-arrivo`, the on-disk JSON in `/in-arrivo`, the JavaScript in `static/index.html`.
 
 ## Versions and publishing (Matteo's choice)

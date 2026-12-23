@@ -89,5 +89,11 @@ La prova si fa con un secondo container separato, che non tocca il tuo archivio:
   compare `confronto-<nome>.mp4` (a sinistra il processore, a destra la GPU): guarda pelle, cielo e luci forti.
   Se va bene, aggiungi `- VIDEO_PIPELINE=gpu` al compose e ricrea il Progetto; nel log deve comparire
   `video pipeline: GPU`.
+- Dalla 2.0.5 un invio lasciato a metà si può riprendere per 48 ore dall'ultimo file arrivato (`ORE_RIPRESA`). Poi le
+  foto arrivate intere vanno in `non-archiviati/` e arriva un messaggio su Telegram.
+- Dalla 2.0.5 `/salute` (Kuma) diventa rosso anche se il database non si può scrivere o se sull'SSD restano meno di
+  5 GB (`MIN_LIBERO_GB`): in quel caso l'app rifiuta già i nuovi invii.
+- La pagina risponde dagli indirizzi IP, da `foto.internal` e da Tailscale. Per un dominio pubblico va aggiunto
+  `INDIRIZZI_CONSENTITI=nome.del.dominio` nel compose, altrimenti compare «Indirizzo non autorizzato».
 - Le impostazioni facoltative nuove (`VIDEO_ACCELERATION`, `MAX_CONVERSIONS`, `UPLOAD_PARALLEL`) sono commentate nel
   compose di esempio: non serve toccarle.

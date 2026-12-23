@@ -115,10 +115,41 @@ pub async fn create(State(app): State<Shared>, body: Bytes) -> Response {
     ok(json!({ "id": id }))
 }
 
-pub async fn archive(State(app): State<Shared>, Path(id): Path<String>) -> Response {
+/// Closes the upload and queues it. With `?parziale=1` it archives what has arrived and reports the
+/// rest as missing; the body `{"nomi": [...]}` lists all the file names, in upload order.
+pub async fn archive(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    RawQuery(q): RawQuery,
+    body: Bytes,
+) -> Response {
+    let partial = query_param(q.as_deref(), "parziale").as_deref() == Some("1");
+    let names: Vec<String> = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| serde_json::from_value(v.get("nomi")?.clone()).ok())
+        .unwrap_or_default();
+    if partial && app.writing().iter().any(|(s, _)| *s == id) {
+        return error(
+            StatusCode::CONFLICT,
+            "Un file sta ancora arrivando: riprova tra un minuto.",
+        );
+    }
     let result = app.update(&id, |s| {
         if s.state != SessionState::Uploading {
             return Ok(false);
+        }
+        if partial {
+            if s.received.is_empty() {
+                return Err("Non è ancora arrivato nessun file.".into());
+            }
+            for n in (0..s.total).filter(|n| !s.received.contains_key(n)) {
+                let name = names
+                    .get(n as usize)
+                    .map(|x| x.chars().take(200).collect::<String>())
+                    .unwrap_or_else(|| format!("file {}", n + 1));
+                s.errors.push(format!("{name}: mai arrivato al NAS"));
+            }
+            s.total = s.received.len() as u32;
         }
         if s.received.len() as u32 != s.total {
             return Err(format!(

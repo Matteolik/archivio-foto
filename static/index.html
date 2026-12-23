@@ -86,7 +86,7 @@ progress { margin:16px 0 10px; height:6px; } progress::-webkit-progress-bar { ba
 <div class="testa"><div class="logo"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 8"/></svg></div><div><h1>Archivio foto</h1><p class="sotto">Dal telefono al NAS</p></div></div>
 
 <div id="modulo">
-  <div id="ripresa" class="nascosto"><div id="testoRipresa"></div><button class="link" id="lasciaRipresa">Lascia perdere quell'invio</button></div>
+  <div id="ripresa" class="nascosto"><div id="testoRipresa"></div><button class="bottone secondario nascosto" id="parzialeRipresa">Archivia quelli arrivati</button><button class="link" id="lasciaRipresa">Lascia perdere quell'invio</button></div>
   <div class="blocco">
     <div class="etichetta">Cartella</div>
     <input type="text" id="nome" placeholder="Nome della cartella" autocomplete="off" autocapitalize="sentences" enterkeyhint="done">
@@ -118,6 +118,8 @@ progress { margin:16px 0 10px; height:6px; } progress::-webkit-progress-bar { ba
   <progress id="barra" max="1" value="0"></progress>
   <div id="dettaglio"></div>
   <button class="bottone nascosto" id="riprova" style="margin-top:16px">Riprova</button>
+  <button class="bottone secondario nascosto" id="parziale" style="margin-top:10px">Archivia quelli arrivati</button>
+  <button class="bottone secondario nascosto" id="ricomincia" style="margin-top:16px">Nuovo archivio</button>
 </div>
 <div class="pannello nascosto" id="esito">
   <pre id="testoEsito"></pre>
@@ -135,6 +137,7 @@ const PEZZO = 8 * 1024 * 1024;   // i file partono a pezzi da 8 MB: se la linea 
 // e con invii grandi la pagina si bloccava (sempre intorno ai 750 MB)
 const SU_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const INSIEME = SU_IOS ? 1 : Math.max(1, Math.min(8, Number("{{UPLOAD_PARALLEL}}") || 3));
+const MAX_FILE = (Number("{{MAX_FILE_MB}}") || 4096) * 1048576;   // il NAS rifiuta file piu' grandi (MAX_FILE_MB)
 let limite = INSIEME, erroriLinea = 0;   // con la linea instabile si scende a un file alla volta
 let foto = [], invio = null, attivo = false, finiti = new Set(), inviati = [];
 // invio interrotto (pagina chiusa o file non piu' leggibili): si riprende riscegliendo le stesse foto
@@ -153,10 +156,11 @@ function mostraRipresa(e, arrivati) {
   ripresa = e;
   const mancano = e.elenco.length - (arrivati || 0);
   $("testoRipresa").textContent = `Invio «${e.nome}» interrotto: ${arrivati || 0} di ${e.elenco.length} file sono già sul NAS. ` +
-    `Scegli di nuovo le stesse foto e tocca Riprendi: partono solo ${mancano === 1 ? "quella che manca" : `le ${mancano} che mancano`}.`;
+    `Scegli di nuovo le stesse foto e tocca Riprendi: ${mancano === 1 ? "parte solo quella che manca" : `partono solo le ${mancano} che mancano`}.`;
   $("ripresa").classList.remove("nascosto");
   $("nome").value = e.nome; $("nome").disabled = true; $("statoNome").textContent = "";
   $("archivia").textContent = "Riprendi";
+  $("parzialeRipresa").classList.toggle("nascosto", !arrivati);
   mostra("modulo");
 }
 function chiudiRipresa() {
@@ -164,6 +168,25 @@ function chiudiRipresa() {
   $("ripresa").classList.add("nascosto");
   $("nome").disabled = false; $("archivia").textContent = "Archivia";
 }
+// rinuncia ai file che mancano: il NAS archivia quelli arrivati e segnala gli altri per nome
+async function archiviaParziale(id, elenco, arrivati) {
+  const mancano = elenco.length - arrivati;
+  if (!confirm(`Archivio i ${arrivati} file già arrivati e lascio fuori ${mancano === 1 ? "quello che manca" : `i ${mancano} che mancano`}?\n\n` +
+    "Quelli mancanti si possono aggiungere dopo allo stesso archivio: prenderanno i numeri successivi.")) return;
+  try {
+    await api(`/api/archivia/${id}?parziale=1`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nomi: elenco.map(e => e[0]) }) });
+    chiudiRipresa(); segui(id);
+  } catch (e) { alert(e.message); }
+}
+$("parzialeRipresa").onclick = async () => {
+  const r = ripresa; if (!r) return;
+  try { const s = await api("/api/stato/" + r.id); await archiviaParziale(r.id, r.elenco, s.arrivati); }
+  catch (e) { alert(e.message); }
+};
+$("parziale").onclick = () => archiviaParziale(invio, foto.map(f => [f.name]), finiti.size);
+$("ricomincia").onclick = () => $("nuovo").onclick();
+function pulsantiFermo(...ids) { for (const id of ["riprova", "parziale", "ricomincia"]) $(id).classList.toggle("nascosto", !ids.includes(id)); }
 $("lasciaRipresa").onclick = () => { dimentica(); chiudiRipresa(); $("nome").value = ""; };
 
 function mostra(...ids) {
@@ -246,15 +269,20 @@ function togli(i) {
 function aggiungi(lista) {
   const gia = new Set(foto.map(f => `${f.name}|${f.size}`));
   let vuoti = 0;
+  const grandi = [];
   for (const f of lista) {
     if (/^\./.test(f.name) || /^(thumbs\.db|desktop\.ini)$/i.test(f.name)) continue;
     if (f.size < 512) { vuoti++; continue; }  // iOS a volte consegna file vuoti (foto non scaricate da iCloud)
+    if (f.size > MAX_FILE) { grandi.push(f.name); continue; }  // bloccherebbe tutto l'invio
     const k = `${f.name}|${f.size}`;
     if (!gia.has(k)) { gia.add(k); foto.push(f); }
   }
   fineAttesa();
-  $("avviso").textContent = vuoti ? `${vuoti} file arrivati vuoti dall'iPhone (di solito foto non ancora scaricate da iCloud): esclusi. Riprova a sceglierli tra poco.` : "";
-  $("avviso").classList.toggle("nascosto", !vuoti);
+  const avvisi = [];
+  if (vuoti) avvisi.push(`${vuoti} file arrivati vuoti dall'iPhone (di solito foto non ancora scaricate da iCloud): esclusi. Riprova a sceglierli tra poco.`);
+  if (grandi.length) avvisi.push(`Troppo grandi per l'invio (oltre ${mb(MAX_FILE)}), esclusi: ${grandi.join(", ")}.`);
+  $("avviso").textContent = avvisi.join(" ");
+  $("avviso").classList.toggle("nascosto", !avvisi.length);
 }
 // mentre iOS prepara i file dopo la spunta, la pagina lo dice (con molte foto puo' volerci qualche minuto).
 // Se il selettore viene chiuso senza scegliere, "Annulla" o 5 minuti di attesa tolgono il messaggio.
@@ -374,6 +402,7 @@ $("archivia").onclick = async () => {
     const s = await api("/api/sessione", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ nome: cartella, modo, totale: foto.length }) });
     invio = s.id; finiti = new Set(); inviati = foto.map(() => 0);
+    limite = INSIEME; erroriLinea = 0;
     try { localStorage.setItem("archivioFotoInvio", invio); } catch {}
     salvaElenco(invio, cartella);
     carica();
@@ -466,7 +495,7 @@ async function carica() {
   // le miniature non servono piu': via dalla pagina e dalla memoria (ogni foto decodificata pesa decine di MB)
   urlAnteprime.forEach(u => URL.revokeObjectURL(u)); urlAnteprime = [];
   $("anteprima").innerHTML = "";
-  mostra("avanzamento"); $("riprova").classList.add("nascosto");
+  mostra("avanzamento"); pulsantiFermo();
   attivo = true; schermoAcceso(true);
   const tot = foto.reduce((a, f) => a + f.size, 0);
   const inizio = Date.now(), partenza = inviati.reduce((a, b) => a + b, 0);
@@ -515,14 +544,15 @@ async function carica() {
     }
     $("fase").textContent = `Invio fermo: arrivati ${finiti.size} file su ${foto.length}.`;
     $("dettaglio").textContent = e.message;
-    $("riprova").classList.remove("nascosto");
+    if (/non trovato/i.test(e.message)) { dimentica(); pulsantiFermo("ricomincia"); }   // scaduto: riprovare non serve
+    else pulsantiFermo("riprova", ...(finiti.size && finiti.size < foto.length ? ["parziale"] : []));
   }
 }
 $("riprova").onclick = carica;
 window.addEventListener("beforeunload", e => { if (attivo) { e.preventDefault(); e.returnValue = ""; } });
 
 async function segui(id) {
-  mostra("avanzamento");
+  mostra("avanzamento"); pulsantiFermo();
   $("dettaglio").textContent = "Puoi anche chiudere: il NAS finisce da solo e ti scrive su Telegram.";
   let errori = 0;
   while (true) {
@@ -530,8 +560,10 @@ async function segui(id) {
     try { s = await api("/api/stato/" + id); errori = 0; }
     catch (e) {
       if (/non trovato/i.test(e.message) || ++errori > 30) {
-        $("fase").textContent = e.message; dimentica();
-        $("riprova").classList.add("nascosto");
+        const perso = /non trovato/i.test(e.message);
+        $("fase").textContent = perso ? "Questo invio non c'è più sul NAS." : "Il NAS non risponde.";
+        $("dettaglio").textContent = perso ? "È scaduto o è già stato chiuso: guarda i messaggi su Telegram." : "Ricarica la pagina più tardi: l'invio resta ricordato.";
+        if (perso) { dimentica(); pulsantiFermo("ricomincia"); }
         return;
       }
       await quandoVisibile(); await pausa(3000); continue;  // linea assente un momento: si continua a seguire
@@ -558,7 +590,7 @@ function esito(s) {
   t.textContent = ok ? "✓ Archiviate" : (s.stato === "fatto" ? "Archiviate con avvisi" : "Non completato");
   const p = document.createElement("pre");
   p.style.marginTop = "8px";
-  p.textContent = s.messaggio || "";
+  p.textContent = (s.messaggio || "") + (s.errori.length > 5 ? "\n\nElenco completo:\n" + s.errori.join("\n") : "");
   $("testoEsito").append(t, p);
   mostra("esito");
   ultimi();

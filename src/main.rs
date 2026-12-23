@@ -63,7 +63,7 @@ async fn shutdown_signal(cancel: CancellationToken) {
 }
 
 /// True if the folder still holds complete originals (named by their index, e.g. `0007`); a 1.5.0
-/// `stato.json` or a `.part` does not count.
+/// `stato.json` or a `.parte` does not count.
 fn has_files(dir: &std::path::Path) -> bool {
     std::fs::read_dir(dir)
         .map(|d| {
@@ -75,8 +75,9 @@ fn has_files(dir: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-/// An upload left half-way can be resumed (choosing the same photos again) for this long.
-const RESUME_WINDOW_HOURS: f64 = 48.0;
+/// Undelivered Telegram messages are retried this often, for at most a day.
+const TELEGRAM_RETRY: Duration = Duration::from_secs(300);
+const TELEGRAM_MAX_AGE: f64 = 24.0 * 3600.0;
 /// Finished sessions are forgotten from memory after this long (they stay in the database).
 const FINISHED_MEMORY_HOURS: f64 = 12.0;
 
@@ -106,14 +107,79 @@ fn expire_kept(cfg: &Config) {
     }
 }
 
-/// Removes abandoned uploads after 48 hours, forgets finished sessions kept in memory and deletes
-/// kept originals past their time.
-async fn cleanup(app: Arc<App>) {
+/// Delivers the Telegram messages kept while there was no connection (also after a restart).
+async fn deliver_messages(app: Arc<App>) {
     loop {
+        let db = app.db.clone();
+        let pending = tokio::task::spawn_blocking(move || db.outbox_pending(TELEGRAM_MAX_AGE))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        for (id, text) in pending {
+            if !app.telegram.send(&text).await {
+                break; // still unreachable: try again later, in order
+            }
+            let db = app.db.clone();
+            let _ = tokio::task::spawn_blocking(move || db.outbox_remove(id)).await;
+        }
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(3600)) => {}
+            _ = tokio::time::sleep(TELEGRAM_RETRY) => {}
             _ = app.cancel.cancelled() => return,
         }
+    }
+}
+
+/// An upload nobody finished in time: the originals that arrived whole are kept like any other file
+/// that could not be archived, and Telegram says so. Nothing complete is ever deleted here.
+async fn expire_upload(app: &App, id: &str) {
+    // From here on no new piece is accepted for this upload.
+    let Some((true, s)) = app.update(id, |s| {
+        let waiting = s.state == State::Uploading;
+        if waiting {
+            s.state = State::Failed;
+        }
+        waiting
+    }) else {
+        return;
+    };
+    let arrived = s.received.len();
+    worker::keep_leftovers(app, id);
+    let dir = app.cfg.upload_dir.join(id);
+    if has_files(&dir) {
+        tracing::error!(session = %id, "abandoned upload: originals could not be moved, folder left");
+    } else {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+    let kept = app.snapshot(id).and_then(|s| s.kept);
+    app.sessions().remove(id);
+    let (db, id2) = (app.db.clone(), id.to_string());
+    let _ = tokio::task::spawn_blocking(move || db.delete_session(&id2)).await;
+    tracing::info!(session = %id, arrived, total = s.total, "abandoned upload closed");
+    if arrived > 0 {
+        let mut text = format!(
+            "⏳ Archivio foto: l'invio «{}» è rimasto a metà e non è stato archiviato ({arrived} di {} file arrivati)",
+            s.name, s.total
+        );
+        if let Some(k) = kept {
+            text.push('\n');
+            text.push_str(&worker::kept_line(app, &k));
+        }
+        app.notify(&text).await;
+    }
+}
+
+/// Closes uploads left half-way (`ORE_RIPRESA` after the last piece), forgets finished sessions kept
+/// in memory and deletes kept originals past their time. Runs every hour; the first time an hour after the
+/// start, so an upload that expired while the NAS was off can still be resumed.
+async fn cleanup(app: Arc<App>) {
+    let mut wait = Duration::from_secs_f64((app.cfg.resume_hours * 3600.0).min(3600.0));
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = app.cancel.cancelled() => return,
+        }
+        wait = Duration::from_secs(3600);
         {
             let cfg = app.cfg.clone();
             let _ = tokio::task::spawn_blocking(move || expire_kept(&cfg)).await;
@@ -123,24 +189,24 @@ async fn cleanup(app: Arc<App>) {
             .sessions()
             .values()
             .filter(|s| match s.state {
-                State::Uploading => s.created < now - RESUME_WINDOW_HOURS * 3600.0,
+                State::Uploading => {
+                    s.created.max(s.last_activity) < now - app.cfg.resume_hours * 3600.0
+                }
                 State::Done | State::Failed => s.created < now - FINISHED_MEMORY_HOURS * 3600.0,
                 _ => false,
             })
             .map(|s| (s.id.clone(), s.state))
             .collect();
         for (id, state) in old {
+            if state == State::Uploading {
+                expire_upload(&app, &id).await;
+                continue;
+            }
             let dir = app.cfg.upload_dir.join(&id);
-            if state == State::Uploading || !has_files(&dir) {
+            if !has_files(&dir) {
                 let _ = tokio::fs::remove_dir_all(&dir).await;
             }
             app.sessions().remove(&id);
-            if state == State::Uploading {
-                let db = app.db.clone();
-                let id2 = id.clone();
-                let _ = tokio::task::spawn_blocking(move || db.delete_session(&id2)).await;
-                tracing::info!(session = %id, "abandoned upload removed");
-            }
         }
     }
 }
@@ -184,12 +250,12 @@ async fn serve() -> anyhow::Result<()> {
     for entry in std::fs::read_dir(&cfg.upload_dir)?.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if api::is_session_id(&name) && entry.path().is_dir() && !sessions.contains_key(&name) {
-            // Complete files (not `.part`) are originals: keep them instead of deleting them.
+            // Complete files (not `.parte`) are originals: keep them instead of deleting them.
             let dest = cfg.kept_dir().join(format!("recuperati - {name}"));
             let mut keep_dir = false;
             for f in std::fs::read_dir(entry.path())?.flatten() {
                 let fname = f.file_name().to_string_lossy().to_string();
-                if f.path().is_file() && !fname.ends_with(".part") {
+                if f.path().is_file() && !fname.ends_with(".parte") {
                     if let Err(e) = archive::storage::keep_original(&f.path(), &dest, &fname) {
                         tracing::error!(file = %f.path().display(), error = %e, "could not keep original");
                         keep_dir = true;
@@ -253,6 +319,7 @@ async fn serve() -> anyhow::Result<()> {
 
     let worker = tokio::spawn(worker::run(Arc::clone(&app), rx));
     tokio::spawn(cleanup(Arc::clone(&app)));
+    tokio::spawn(deliver_messages(Arc::clone(&app)));
 
     let addr = std::net::SocketAddr::from(([0, 0, 0, 0], app.cfg.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -284,6 +351,7 @@ fn api_index(cfg: &Config) -> String {
     api::index_template()
         .replace("{{VERSIONE}}", &cfg.version)
         .replace("{{UPLOAD_PARALLEL}}", &cfg.upload_parallel.to_string())
+        .replace("{{MAX_FILE_MB}}", &cfg.max_file_mb.to_string())
 }
 
 fn main() {

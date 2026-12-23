@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS fingerprints (
     file_name TEXT NOT NULL,
     PRIMARY KEY (archive, sha256)
 );
+CREATE TABLE IF NOT EXISTS outbox (
+    id       INTEGER PRIMARY KEY,
+    created  REAL NOT NULL,
+    text     TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS imports (
     source   TEXT PRIMARY KEY,
     imported REAL NOT NULL
@@ -86,6 +91,43 @@ impl Db {
             .lock()
             .map_err(|_| anyhow::anyhow!("database lock poisoned"))?;
         Ok(f(&mut guard)?)
+    }
+
+    /// True if the database accepts writes (takes and releases the write lock, changes nothing).
+    pub fn writable(&self) -> bool {
+        self.with(|c| c.execute_batch("BEGIN IMMEDIATE; ROLLBACK;"))
+            .is_ok()
+    }
+
+    /// Keeps a Telegram message that could not be delivered.
+    pub fn outbox_add(&self, text: &str) -> anyhow::Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO outbox(created, text) VALUES (?1, ?2)",
+                params![crate::session::now_secs(), text],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Messages still to deliver (id, text), oldest first; those older than `max_age` seconds are dropped.
+    pub fn outbox_pending(&self, max_age: f64) -> anyhow::Result<Vec<(i64, String)>> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM outbox WHERE created < ?1",
+                params![crate::session::now_secs() - max_age],
+            )?;
+            let mut st = c.prepare("SELECT id, text FROM outbox ORDER BY id")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        })
+    }
+
+    pub fn outbox_remove(&self, id: i64) -> anyhow::Result<()> {
+        self.with(|c| {
+            c.execute("DELETE FROM outbox WHERE id = ?1", params![id])
+                .map(|_| ())
+        })
     }
 
     pub fn save_session(&self, s: &Session) -> anyhow::Result<()> {
