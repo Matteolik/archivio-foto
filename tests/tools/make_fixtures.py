@@ -33,7 +33,7 @@ im.save(f"{out}/c_ruotata.heic", exif=exif("2026:08:02 09:30:00", 6), quality=80
 # 4. PNG with transparency, no EXIF
 p = Image.new("RGBA", (400, 300), (0, 0, 0, 0)); ImageDraw.Draw(p).ellipse((50, 50, 350, 250), fill=(0, 128, 0, 255)); p.save(f"{out}/d_trasparente.png")
 # 5. animated GIF (3 frames)
-fr = [Image.new("P", (120, 90), i * 60) for i in range(3)]
+fr = [Image.new("RGB", (120, 90), (80 * i, 40, 200 - 80 * i)) for i in range(3)]  # different, or Pillow merges them
 fr[0].save(f"{out}/e_animata.gif", save_all=True, append_images=fr[1:], duration=200, loop=0)
 # 6. WebP with ICC profile (Display P3-like: reuse sRGB ICC from Pillow ImageCms if available)
 try:

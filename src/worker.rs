@@ -371,7 +371,9 @@ async fn reconcile_publishing(app: &App, id: &str, folder: &Path, archive: &str)
 fn missing_part(kind: &Kind) -> Option<&'static str> {
     match kind {
         Kind::Video(v) if v.audio_unusable => Some("audio non leggibile, archiviato senza suono"),
-        Kind::Image { animated: true, .. } => Some("animazione, archiviato solo il primo fotogramma"),
+        Kind::Image { animated: true, .. } => {
+            Some("animazione, archiviato solo il primo fotogramma")
+        }
         _ => None,
     }
 }

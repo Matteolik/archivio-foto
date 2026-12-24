@@ -586,7 +586,7 @@ async function segui(id) {
 
 function esito(s) {
   dimentica();
-  const ok = s.stato === "fatto" && !s.errori.length;
+  const ok = s.stato === "fatto" && !s.errori.length && !(s.avvisi || []).length;
   $("testoEsito").innerHTML = "";
   const t = document.createElement("div");
   t.className = ok ? "ok" : "ko";
@@ -610,7 +610,7 @@ async function ultimi() {
       const r = document.createElement("div");
       const quando = new Date(u.creata * 1000).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
       const testo = document.createElement("span");
-      testo.textContent = `${quando} · ${u.nome} · ${u.nomi.length} file` + (u.errori.length || u.stato === "errore" ? " · ⚠️" : "");
+      testo.textContent = `${quando} · ${u.nome} · ${u.nomi.length} file` + (u.errori.length || (u.avvisi || []).length || u.stato === "errore" ? " · ⚠️" : "");
       const usa = document.createElement("span"); usa.textContent = "Usa ›";
       r.append(testo, usa);
       r.onclick = () => {

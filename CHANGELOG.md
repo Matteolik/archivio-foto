@@ -10,10 +10,27 @@ versions are described only here. Each version has a one-line Italian summary (`
 
 ## [2.0.6] – 2026-12-24
 
-> In breve: «Ultimi archivi» è un menu a tendina: resta chiuso e si apre toccandolo.
+> In breve: «Ultimi archivi» è un menu a tendina. Se un file non si può archiviare per intero (audio, animazione) o è
+> rovinato, l'originale resta sul NAS e te lo dice; le GIF animate diventano video.
 
 ### Changed
 - Page: the recent archives list is collapsed by default (native `<details>`); choosing an archive closes it again.
+- Animated GIFs are archived as MP4 instead of a still JPEG of their first frame.
+- Dependencies: tokio 1.55.0 (Dependabot PR #6).
+
+### Fixed
+- **Files archived with a loss, silently, and their original deleted:**
+  - a video whose only sound track cannot be decoded (Apple spatial audio) was archived mute (since 2.0.4). It still
+    is, but the original goes to `non-archiviati/` and the message says so (`avvisi` in the API); the same for
+    animated WebP, of which only the first frame can be archived;
+  - a truncated or damaged PNG was archived as good, because libvips carries on after read errors. All pictures are
+    now read with `fail-on=truncated`: a damaged one is reported and its original kept. libheif does not report
+    altered HEIC data, so that case cannot be detected.
+- A picture libvips cannot read but FFmpeg can (some TIFFs, JPEG XL) became a one-frame MP4; now it is reported and kept.
+- Working data of finished uploads stayed in the database forever; it is dropped after 12 hours (summaries stay).
+
+### Added
+- CI runs the image with reduced privileges too (`container_hardened.sh`).
 
 ## [2.0.5] – 2026-12-23
 

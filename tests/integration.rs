@@ -450,7 +450,7 @@ async fn archives_every_format_in_order_and_skips_duplicates() {
     let st = archive_and_wait(&s, &id).await;
     let msg = st["messaggio"].as_str().unwrap_or("");
     assert!(
-        msg.starts_with("📷 Archivio foto: 7 foto e 3 video in «Budapest»"),
+        msg.starts_with("📷 Archivio foto: 6 foto e 4 video in «Budapest»"),
         "{msg}"
     );
     assert!(
@@ -460,7 +460,7 @@ async fn archives_every_format_in_order_and_skips_duplicates() {
         "{msg}"
     );
     // The two originals that could not be archived are kept, with their names, not deleted.
-    assert!(msg.contains("📁 2 originali non archiviati"), "{msg}");
+    assert!(msg.contains("📁 Originali tenuti sul NAS: 2,"), "{msg}");
     let kept = dir
         .path()
         .join("arrivo/non-archiviati")
@@ -479,7 +479,7 @@ async fn archives_every_format_in_order_and_skips_duplicates() {
     // Failed files take no number.
     let expected = [
         "001.mp4", "002.mp4", "003.jpg", "004.jpg", "005.jpg", "006.mp4", "007.jpg", "008.jpg",
-        "009.jpg", "010.jpg",
+        "009.mp4", "010.jpg",
     ];
     let got: Vec<String> = files
         .iter()
@@ -525,6 +525,16 @@ async fn archives_every_format_in_order_and_skips_duplicates() {
         ),
         "h264,High,1080,1920,yuv420p,bt709"
     );
+    // Animated GIF: a video with all its frames, not a still picture.
+    let frames: u32 = Command::new("ffprobe")
+        .args(["-v", "error", "-count_frames", "-select_streams", "v:0"])
+        .args(["-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
+        .arg(folder.join(&files[8]))
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
+        .unwrap_or(0);
+    assert!(frames > 1, "{frames}");
     // Compatible SDR clip: remuxed, same size as the original stream.
     assert_eq!(
         probe(&files[1], "stream=codec_name,width,height"),
@@ -1135,4 +1145,121 @@ async fn other_sites_cannot_use_the_api_and_health_sees_a_full_disk() {
     let (code, text) = get(&full, "/salute").await;
     assert_eq!(code, 503);
     assert!(text.as_str().unwrap_or("").contains("spazio"), "{text}");
+}
+
+/// Runs FFmpeg to make a test file.
+fn ffmpeg(args: &[&str], out: &Path) {
+    assert!(Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-y"])
+        .args(args)
+        .arg(out)
+        .status()
+        .is_ok_and(|s| s.success()));
+}
+
+#[tokio::test]
+async fn damaged_or_odd_pictures_are_kept_not_archived() {
+    if !tools_available() {
+        eprintln!("media tools missing: test skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("src");
+    std::fs::create_dir(&src).expect("mkdir");
+    let still = ["-f", "lavfi", "-i", "testsrc2=s=800x600", "-frames:v", "1"];
+    let (good, cut, holed) = (
+        src.join("buona.png"),
+        src.join("tagliata.png"),
+        src.join("bucata.png"),
+    );
+    ffmpeg(&still, &good);
+    let bytes = std::fs::read(&good).expect("png");
+    std::fs::write(&cut, &bytes[..bytes.len() * 6 / 10]).expect("write");
+    let mut b = bytes.clone();
+    let mid = b.len() / 2;
+    b[mid..mid + 400].fill(0);
+    std::fs::write(&holed, &b).expect("write");
+    // A TIFF flavour libvips refuses and FFmpeg reads: it must not become a one-frame video.
+    let tiff = src.join("strana.tiff");
+    ffmpeg(&[&still[..], &["-pix_fmt", "yuv420p"]].concat(), &tiff);
+
+    let s = Server::start(dir.path(), &[]);
+    let files = [&good, &cut, &holed, &tiff];
+    let (_, r) = new_session(&s, "Rovinate", "nuova", files.len()).await;
+    let id = r["id"].as_str().expect("id").to_string();
+    for (i, f) in files.iter().enumerate() {
+        upload(&s, &id, i, f, 1 << 20).await;
+    }
+    let st = archive_and_wait(&s, &id).await;
+    assert_eq!(st["errori"].as_array().map(Vec::len), Some(3), "{st}");
+    assert_eq!(listing(&s.photos().join("Rovinate")), ["Rovinate_001.jpg"]);
+    let kept = dir
+        .path()
+        .join(format!("arrivo/non-archiviati/Rovinate - {id}"));
+    assert_eq!(
+        listing(&kept),
+        ["bucata.png", "strana.tiff", "tagliata.png"]
+    );
+    assert_eq!(std::fs::read(kept.join("bucata.png")).expect("kept"), b);
+}
+
+#[tokio::test]
+async fn video_without_readable_sound_keeps_its_original() {
+    if !tools_available() {
+        eprintln!("media tools missing: test skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let clip = dir.path().join("spaziale.mov");
+    ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=25",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine",
+            "-t",
+            "2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+        ],
+        &clip,
+    );
+    // Same as Apple's spatial audio for FFmpeg: a sound track with a tag it cannot decode.
+    let mut b = std::fs::read(&clip).expect("clip");
+    let at = b
+        .windows(4)
+        .position(|w| w == b"mp4a")
+        .expect("audio track");
+    b[at..at + 4].copy_from_slice(b"apac");
+    std::fs::write(&clip, &b).expect("write");
+    let s = Server::start(dir.path(), &[]);
+    let (_, r) = new_session(&s, "Audio", "nuova", 1).await;
+    let id = r["id"].as_str().expect("id").to_string();
+    upload(&s, &id, 0, &clip, 1 << 20).await;
+    let st = archive_and_wait(&s, &id).await;
+    assert_eq!(st["errori"], json!([]), "{st}");
+    assert_eq!(
+        st["avvisi"],
+        json!(["spaziale.mov: audio non leggibile, archiviato senza suono"])
+    );
+    let msg = st["messaggio"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("⚠️ 1 archiviati solo in parte: spaziale.mov"),
+        "{msg}"
+    );
+    assert!(msg.contains("📁 Originali tenuti sul NAS: 1,"), "{msg}");
+    assert_eq!(listing(&s.photos().join("Audio")), ["Audio_001.mp4"]);
+    let kept = dir
+        .path()
+        .join(format!("arrivo/non-archiviati/Audio - {id}"));
+    assert_eq!(std::fs::read(kept.join("spaziale.mov")).expect("kept"), b);
+    assert!(!dir.path().join("arrivo").join(&id).exists());
 }

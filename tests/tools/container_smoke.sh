@@ -81,4 +81,4 @@ echo '```'
 echo "$MESSAGE"
 echo "$FILES_OUT"
 echo '```'
-echo "$MESSAGE" | grep -q "7 foto e 2 video" || { echo "unexpected result"; exit 1; }
+echo "$MESSAGE" | grep -q "6 foto e 3 video" || { echo "unexpected result"; exit 1; }

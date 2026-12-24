@@ -89,6 +89,8 @@ La prova si fa con un secondo container separato, che non tocca il tuo archivio:
   compare `confronto-<nome>.mp4` (a sinistra il processore, a destra la GPU): guarda pelle, cielo e luci forti.
   Se va bene, aggiungi `- VIDEO_PIPELINE=gpu` al compose e ricrea il Progetto; nel log deve comparire
   `video pipeline: GPU`.
+- Dalla 2.0.6, se la versione archiviata è incompleta (video con audio illeggibile, WebP animata), l'originale finisce
+  anch'esso in `non-archiviati/` e il messaggio dice «archiviati solo in parte».
 - Dalla 2.0.5 un invio lasciato a metà si può riprendere per 48 ore dall'ultimo file arrivato (`ORE_RIPRESA`). Poi le
   foto arrivate intere vanno in `non-archiviati/` e arriva un messaggio su Telegram.
 - Dalla 2.0.5 `/salute` (Kuma) diventa rosso anche se il database non si può scrivere o se sull'SSD restano meno di

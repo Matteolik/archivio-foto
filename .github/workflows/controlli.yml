@@ -48,3 +48,5 @@ jobs:
           cache-from: type=gha
       - name: Startup and real archive test
         run: bash tests/tools/container_smoke.sh archivio-foto:prova "${{ steps.v.outputs.versione }}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Same with reduced privileges
+        run: bash tests/tools/container_hardened.sh archivio-foto:prova | tee -a "$GITHUB_STEP_SUMMARY"

@@ -513,4 +513,30 @@ mod tests {
         assert!(active[0].received[&0].done && !active[0].received[&1].done);
         assert!(up.join(sid).join("stato.json").exists());
     }
+
+    #[test]
+    fn old_finished_uploads_leave_only_their_summary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::open(
+            &dir.path().join("a.db"),
+            dir.path().join("impronte"),
+            dir.path().join("ultimi.json"),
+        )
+        .expect("open");
+        let session = |id: &str, state: crate::session::State| {
+            let mut s = Session::new(id.into(), "X".into(), crate::session::Mode::New, 1, "F");
+            s.state = state;
+            s
+        };
+        let done = session("aaaaaaaaaaaa", crate::session::State::Done);
+        let open = session("bbbbbbbbbbbb", crate::session::State::Uploading);
+        db.save_session(&done).expect("save");
+        db.add_history(&done).expect("save");
+        db.save_session(&open).expect("save");
+        let later = crate::session::now_secs() + 1.0;
+        assert_eq!(db.forget_finished(0.0).expect("too recent"), 0);
+        assert_eq!(db.forget_finished(later).expect("forget"), 1);
+        assert_eq!(db.active_sessions().expect("active").len(), 1);
+        assert!(db.history_entry("aaaaaaaaaaaa").expect("history").is_some());
+    }
 }
