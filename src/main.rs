@@ -208,6 +208,10 @@ async fn cleanup(app: Arc<App>) {
             }
             app.sessions().remove(&id);
         }
+        let (db, before) = (app.db.clone(), now - FINISHED_MEMORY_HOURS * 3600.0);
+        if let Ok(Err(e)) = tokio::task::spawn_blocking(move || db.forget_finished(before)).await {
+            tracing::warn!(error = %e, "could not clean old uploads from the database");
+        }
     }
 }
 

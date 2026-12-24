@@ -33,6 +33,30 @@ pub async fn probe(path: &Path, cancel: &CancellationToken) -> Option<bool> {
     Some(loader.trim().starts_with("heif"))
 }
 
+/// Number of frames of an animated picture (GIF, WebP); 1 if still or unknown.
+pub async fn frames(path: &Path, cancel: &CancellationToken) -> u32 {
+    let a = args([
+        std::ffi::OsString::from("-f"),
+        "n-pages".into(),
+        path.into(),
+    ]);
+    match run("vipsheader", &a, false, cancel, Duration::from_secs(60)).await {
+        Ok(out) if out.success => String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(1),
+        _ => 1,
+    }
+}
+
+/// Without this option libvips carries on after a read error and fills the rest of the picture with
+/// nothing: a damaged file would be archived as good and its original deleted.
+fn strict(path: &Path) -> std::ffi::OsString {
+    let mut s = path.as_os_str().to_os_string();
+    s.push("[fail-on=truncated]");
+    s
+}
+
 /// Converts any picture libvips can read to JPEG at `dst` (the temp file).
 pub async fn to_jpeg(
     src: &Path,
@@ -50,7 +74,7 @@ pub async fn to_jpeg(
             "vips",
             &args([
                 std::ffi::OsString::from("autorot"),
-                src.into(),
+                strict(src),
                 tmp.clone().into(),
             ]),
             cancel,
@@ -61,12 +85,15 @@ pub async fn to_jpeg(
     } else {
         None
     };
-    let input = rotated.as_deref().unwrap_or(src);
+    let input = match &rotated {
+        Some(tmp) => tmp.clone().into_os_string(),
+        None => strict(src),
+    };
     let result = run_ok(
         "vips",
         &args([
             std::ffi::OsString::from("jpegsave"),
-            input.into(),
+            input,
             dst.into(),
             "--Q".into(),
             q.into(),

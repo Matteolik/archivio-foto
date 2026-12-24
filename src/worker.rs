@@ -150,7 +150,7 @@ pub fn keep_leftovers(app: &App, id: &str) {
 /// The line added to the messages when originals were kept.
 pub fn kept_line(app: &App, kept: &(u32, String)) -> String {
     format!(
-        "📁 {} originali non archiviati tenuti sul NAS in in-arrivo/{} (per {} giorni)",
+        "📁 Originali tenuti sul NAS: {}, in in-arrivo/{} (per {} giorni)",
         kept.0, kept.1, app.cfg.kept_days
     )
 }
@@ -335,6 +335,10 @@ async fn reconcile_publishing(app: &App, id: &str, folder: &Path, archive: &str)
         if ours {
             let sha = r.sha256.clone().unwrap_or_default();
             app.update(id, |s| {
+                if r.keep_original {
+                    s.warnings
+                        .push(format!("{}: archiviato solo in parte", r.original_name));
+                }
                 s.names.push(final_name.clone());
                 s.processed += 1;
                 if final_name.ends_with(".mp4") {
@@ -348,7 +352,9 @@ async fn reconcile_publishing(app: &App, id: &str, folder: &Path, archive: &str)
             if let Err(e) = app.save_published(id, archive, &sha, &final_name).await {
                 tracing::error!(error = %e, "could not record reconciled file");
             }
-            let _ = std::fs::remove_file(&r.path);
+            if !r.keep_original {
+                let _ = std::fs::remove_file(&r.path);
+            }
             tracing::info!(session = %id, file = %final_name, "reconciled a file published before the restart");
         } else {
             app.update(id, |s| {
@@ -359,6 +365,15 @@ async fn reconcile_publishing(app: &App, id: &str, folder: &Path, archive: &str)
         }
     }
     app.save(id).await;
+}
+
+/// What the archived version of a file lacks, if anything: then its original is kept as well.
+fn missing_part(kind: &Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Video(v) if v.audio_unusable => Some("audio non leggibile, archiviato senza suono"),
+        Kind::Image { animated: true, .. } => Some("animazione, archiviato solo il primo fotogramma"),
+        _ => None,
+    }
 }
 
 fn spawn_conversion(app: &Arc<App>, id: &str, item: &Item, temp: PathBuf) -> JoinHandle<Converted> {
@@ -389,10 +404,10 @@ fn spawn_conversion(app: &Arc<App>, id: &str, item: &Item, temp: PathBuf) -> Joi
                 .await
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
-            Kind::Image { heif } => {
+            Kind::Image { heif, .. } => {
                 media::image::to_jpeg(&src, &temp, q, *heif, orientation, &app.cancel)
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| format!("immagine non convertita, forse rovinata: {e}"))
             }
             Kind::Raw => media::raw::to_jpeg(&src, &temp, q, &app.cancel)
                 .await
@@ -561,10 +576,12 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<(), Failure> {
                             });
                         } else {
                             let size = std::fs::metadata(&temp).map(|m| m.len()).ok();
+                            let missing = missing_part(&it.kind);
                             app.change(id, |s| {
                                 if let Some(r) = s.received.get_mut(&it.n) {
                                     r.publishing = Some(final_name.clone());
                                     r.publishing_size = size;
+                                    r.keep_original = missing.is_some();
                                 }
                             })
                             .await;
@@ -587,6 +604,9 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<(), Failure> {
                                         }
                                         s.processed += 1;
                                         s.detail.clear();
+                                        if let Some(m) = missing {
+                                            s.warnings.push(format!("{}: {m}", it.original_name));
+                                        }
                                         if let Some(r) = s.received.get_mut(&it.n) {
                                             r.done = true;
                                             r.publishing = None;
@@ -599,8 +619,11 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<(), Failure> {
                                     let sha = it.sha256.clone().unwrap_or_default();
                                     let saved =
                                         app.save_published(id, &name, &sha, &final_name).await;
-                                    // The file is archived either way: its original is not needed.
-                                    let _ = std::fs::remove_file(&it.path);
+                                    // The file is archived either way: its original is not needed,
+                                    // unless something is missing (`keep_leftovers` moves it).
+                                    if missing.is_none() {
+                                        let _ = std::fs::remove_file(&it.path);
+                                    }
                                     if let Err(e) = saved {
                                         // Going on would archive files the database does not know about
                                         // (no duplicate detection, wrong numbering after a restart).
@@ -704,6 +727,14 @@ pub fn summary_message(s: &crate::session::Session) -> String {
     }
     if s.resumed {
         lines.push("Ripreso dopo un riavvio del NAS".into());
+    }
+    if !s.warnings.is_empty() {
+        let shown: Vec<&str> = s.warnings.iter().take(5).map(String::as_str).collect();
+        lines.push(format!(
+            "⚠️ {} archiviati solo in parte: {}",
+            s.warnings.len(),
+            shown.join("; ")
+        ));
     }
     if !s.errors.is_empty() {
         let shown: Vec<&str> = s.errors.iter().take(5).map(String::as_str).collect();

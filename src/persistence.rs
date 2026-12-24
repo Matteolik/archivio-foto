@@ -99,6 +99,17 @@ impl Db {
             .is_ok()
     }
 
+    /// Drops the working data of uploads finished before `before`; their summary stays in `history`.
+    pub fn forget_finished(&self, before: f64) -> anyhow::Result<usize> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM sessions WHERE state IN ('fatto', 'errore') AND created < ?1
+                 AND id IN (SELECT id FROM history)",
+                params![before],
+            )
+        })
+    }
+
     /// Keeps a Telegram message that could not be delivered.
     pub fn outbox_add(&self, text: &str) -> anyhow::Result<()> {
         self.with(|c| {

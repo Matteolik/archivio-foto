@@ -23,6 +23,8 @@ pub enum Kind {
     /// Any other picture libvips can read (HEIC/HEIF/AVIF, PNG, WebP, TIFF, GIF, BMP…).
     Image {
         heif: bool,
+        /// Animated: only the first frame can be archived, so the original is kept too.
+        animated: bool,
     },
     /// Camera RAW / DNG / Apple ProRAW, developed with LibRaw.
     Raw,
@@ -89,32 +91,47 @@ pub async fn classify(path: &Path, cancel: &CancellationToken) -> Kind {
     let m = magic(path);
     match hint(&m) {
         Hint::Jpeg => Kind::Jpeg,
-        Hint::Picture => match image::probe(path, cancel).await {
-            Some(heif) => Kind::Image { heif },
-            None => match video::probe(path, cancel).await {
-                Some(v) => Kind::Video(v),
-                None => Kind::Unknown,
-            },
-        },
+        // A picture never becomes a video, even if FFmpeg could make a one-frame clip of it, except
+        // animated GIFs. Animated WebP is not decoded by FFmpeg: first frame, original kept.
+        Hint::Picture => {
+            let gif = m.starts_with(b"GIF8");
+            let animated = (gif || m.starts_with(b"RIFF")) && image::frames(path, cancel).await > 1;
+            if gif && animated {
+                if let Some(v) = video::probe(path, cancel).await {
+                    return Kind::Video(v);
+                }
+            }
+            picture(path, animated, cancel).await
+        }
         Hint::Movie => match video::probe(path, cancel).await {
             Some(v) => Kind::Video(v),
-            None => match image::probe(path, cancel).await {
-                Some(heif) => Kind::Image { heif },
-                None => Kind::Unknown,
-            },
+            None => picture(path, false, cancel).await,
         },
-        Hint::Tiff | Hint::Unknown => {
+        Hint::Tiff => {
             if raw::is_raw(path, cancel).await {
                 return Kind::Raw;
             }
-            if let Some(heif) = image::probe(path, cancel).await {
-                return Kind::Image { heif };
+            picture(path, false, cancel).await
+        }
+        Hint::Unknown => {
+            if raw::is_raw(path, cancel).await {
+                return Kind::Raw;
             }
-            match video::probe(path, cancel).await {
-                Some(v) => Kind::Video(v),
-                None => Kind::Unknown,
+            match picture(path, false, cancel).await {
+                Kind::Unknown => match video::probe(path, cancel).await {
+                    Some(v) => Kind::Video(v),
+                    None => Kind::Unknown,
+                },
+                k => k,
             }
         }
+    }
+}
+
+async fn picture(path: &Path, animated: bool, cancel: &CancellationToken) -> Kind {
+    match image::probe(path, cancel).await {
+        Some(heif) => Kind::Image { heif, animated },
+        None => Kind::Unknown,
     }
 }
 

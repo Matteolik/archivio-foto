@@ -73,6 +73,9 @@ pub struct Received {
     /// ours only if the size matches too.
     #[serde(default)]
     pub publishing_size: Option<u64>,
+    /// The archived version lacks something (sound, animation): the original is kept as well.
+    #[serde(default)]
+    pub keep_original: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +92,9 @@ pub struct Session {
     pub names: Vec<String>,
     /// Per-file errors (`errori`).
     pub errors: Vec<String>,
+    /// Files archived with something missing, original kept (`avvisi`).
+    #[serde(default)]
+    pub warnings: Vec<String>,
     /// Files without a capture date (`senza_data`).
     pub undated: u32,
     pub videos: u32,
@@ -140,6 +146,7 @@ impl Session {
             processed: 0,
             names: Vec::new(),
             errors: Vec::new(),
+            warnings: Vec::new(),
             undated: 0,
             videos: 0,
             duplicates: 0,
@@ -168,6 +175,7 @@ impl Session {
             "nomi": self.names,
             "doppioni": self.duplicates,
             "errori": self.errors,
+            "avvisi": self.warnings,
             "senza_data": self.undated,
             "cartella": self.folder_display,
             "messaggio": self.message,
@@ -252,6 +260,7 @@ impl LegacySession {
                     sha256: None,
                     publishing: None,
                     publishing_size: None,
+                    keep_original: false,
                 },
             );
         }
@@ -270,6 +279,7 @@ impl LegacySession {
             processed: self.fatte,
             names: self.nomi,
             errors: self.errori,
+            warnings: Vec::new(),
             undated: self.senza_data,
             videos: self.video,
             duplicates: self.doppioni,

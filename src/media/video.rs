@@ -106,6 +106,11 @@ fn parse_info(json: &Value) -> Option<VideoInfo> {
     let audio_unusable = !audios.is_empty() && usable.is_none();
     let transfer = s(video, "color_transfer");
     let format = json.get("format").cloned().unwrap_or(Value::Null);
+    // FFmpeg reads still pictures as one-frame videos (`tiff_pipe`, `jpegxl_pipe`, `image2`…).
+    let container = s(&format, "format_name");
+    if container.ends_with("_pipe") || container == "image2" {
+        return None;
+    }
     let duration = format
         .get("duration")
         .and_then(Value::as_str)
@@ -1113,5 +1118,18 @@ scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p,setparams=color_primaries=bt709
         assert!(i.audio_unusable && i.audio_codec.is_none());
         let maps = input_maps(&i);
         assert!(!maps.iter().any(|m| m.to_string_lossy().starts_with("0:a")));
+    }
+
+    #[test]
+    fn still_pictures_are_not_videos() {
+        let json = |format: &str| -> Value {
+            serde_json::json!({"streams": [{"index": 0, "codec_type": "video", "codec_name": "tiff",
+                "width": 100, "height": 100}], "format": {"format_name": format}})
+        };
+        assert!(parse_info(&json("tiff_pipe")).is_none());
+        assert!(parse_info(&json("jpegxl_pipe")).is_none());
+        assert!(parse_info(&json("image2")).is_none());
+        assert!(parse_info(&json("gif")).is_some());
+        assert!(parse_info(&json("mov,mp4,m4a,3gp,3g2,mj2")).is_some());
     }
 }

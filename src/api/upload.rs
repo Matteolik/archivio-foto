@@ -274,6 +274,7 @@ async fn close_file(
                 sha256: None,
                 publishing: None,
                 publishing_size: None,
+                keep_original: false,
             },
         );
         Some((s.received.len(), s.total as usize, before))
