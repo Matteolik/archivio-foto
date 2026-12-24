@@ -76,7 +76,11 @@ progress { margin:16px 0 10px; height:6px; } progress::-webkit-progress-bar { ba
 #testoEsito pre { color:var(--t2); margin-top:8px !important; }
 #statoNome { font-size:13px; color:var(--t2); margin-top:8px; min-height:19px; }
 #statoNome.esiste { color:var(--acc); font-weight:600; } #statoNome.ko { color:var(--ko); }
-#cartaUltimi { margin-top:30px; }
+#cartaUltimi { margin-top:30px; border-top:1px solid var(--bordo); border-bottom:1px solid var(--bordo); }
+#cartaUltimi summary { display:flex; align-items:center; margin:0; padding:15px 0; cursor:pointer; list-style:none; -webkit-tap-highlight-color:transparent; }
+#cartaUltimi summary::-webkit-details-marker { display:none; }
+#cartaUltimi summary svg { margin-left:auto; transition:transform .2s; }
+#cartaUltimi[open] summary svg { transform:rotate(180deg); }
 .versione { text-align:center; color:var(--t3); font-size:12px; margin-top:34px; }
 #ultimi div { padding:12px 0; font-size:14px; color:var(--t2); border-top:1px solid var(--bordo); display:flex; gap:8px; cursor:pointer; }
 #ultimi div span:last-child { margin-left:auto; color:var(--acc); white-space:nowrap; }
@@ -125,10 +129,10 @@ progress { margin:16px 0 10px; height:6px; } progress::-webkit-progress-bar { ba
   <pre id="testoEsito"></pre>
   <button class="bottone secondario" id="nuovo" style="margin-top:18px">Nuovo archivio</button>
 </div>
-<div id="cartaUltimi" class="nascosto">
-  <div class="etichetta">Ultimi archivi</div>
+<details id="cartaUltimi" class="nascosto">
+  <summary class="etichetta">Ultimi archivi<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></summary>
   <div id="ultimi"></div>
-</div>
+</details>
 <p class="versione">Archivio foto {{VERSIONE}}</p>
 <script>
 const $ = id => document.getElementById(id);
@@ -613,6 +617,7 @@ async function ultimi() {
         if (ripresa || attivo || !$("avanzamento").classList.contains("nascosto") || !$("domanda").classList.contains("nascosto")) return;
         if ($("modulo").classList.contains("nascosto")) { foto = []; aggiorna(); mostra("modulo"); }
         $("nome").value = u.nome; controllaNome();
+        $("cartaUltimi").open = false;
         window.scrollTo({ top: 0, behavior: "smooth" });
       };
       $("ultimi").append(r);

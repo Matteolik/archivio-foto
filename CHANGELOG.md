@@ -8,6 +8,13 @@ On every publish, GitHub Actions reads the first version below and creates the t
 and the image `ghcr.io/matteolik/archivio-foto:X.Y.Z` (and `:latest`). Releases exist from 1.5.0; older
 versions are described only here. Each version has a one-line Italian summary (`In breve`).
 
+## [2.0.6] – 2026-12-24
+
+> In breve: «Ultimi archivi» è un menu a tendina: resta chiuso e si apre toccandolo.
+
+### Changed
+- Page: the recent archives list is collapsed by default (native `<details>`); choosing an archive closes it again.
+
 ## [2.0.5] – 2026-12-23
 
 > In breve: un invio lasciato a metà non si perde più in silenzio, un file problematico non blocca più tutti gli altri,
