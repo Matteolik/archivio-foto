@@ -1179,7 +1179,8 @@ async fn damaged_or_odd_pictures_are_kept_not_archived() {
     let mid = b.len() / 2;
     b[mid..mid + 400].fill(0);
     std::fs::write(&holed, &b).expect("write");
-    // A TIFF flavour libvips refuses and FFmpeg reads: it must not become a one-frame video.
+    // A TIFF flavour that only some libvips builds read, while FFmpeg always does: archived as a photo
+    // or kept, never turned into a one-frame video.
     let tiff = src.join("strana.tiff");
     ffmpeg(&[&still[..], &["-pix_fmt", "yuv420p"]].concat(), &tiff);
 
@@ -1191,15 +1192,19 @@ async fn damaged_or_odd_pictures_are_kept_not_archived() {
         upload(&s, &id, i, f, 1 << 20).await;
     }
     let st = archive_and_wait(&s, &id).await;
-    assert_eq!(st["errori"].as_array().map(Vec::len), Some(3), "{st}");
-    assert_eq!(listing(&s.photos().join("Rovinate")), ["Rovinate_001.jpg"]);
     let kept = dir
         .path()
         .join(format!("arrivo/non-archiviati/Rovinate - {id}"));
-    assert_eq!(
-        listing(&kept),
-        ["bucata.png", "strana.tiff", "tagliata.png"]
-    );
+    let (archived, kept_names) = (listing(&s.photos().join("Rovinate")), listing(&kept));
+    assert_eq!(st["video"], json!(0), "{st}");
+    assert!(archived.iter().all(|f| f.ends_with(".jpg")), "{archived:?}");
+    assert_eq!(archived.len() + kept_names.len(), files.len(), "{st}");
+    let refused: Vec<&str> = kept_names
+        .iter()
+        .map(String::as_str)
+        .filter(|f| *f != "strana.tiff")
+        .collect();
+    assert_eq!(refused, ["bucata.png", "tagliata.png"], "{st}");
     assert_eq!(std::fs::read(kept.join("bucata.png")).expect("kept"), b);
 }
 
