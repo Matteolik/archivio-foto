@@ -60,7 +60,11 @@ def test_nothing_new_is_not_called_archived(page):
     page.click("#nuovo")
     text = archive(page, "Roma", photos)
     assert text.startswith("✓ Erano già in archivio"), text
-    assert "IMG_7.jpg = Roma_007.jpg" in text, text  # the message shows five, the page all of them
+    # The message shows five of them; the rest is one tap away and does not push the button down.
+    assert "IMG_7.jpg = Roma_007.jpg" not in text, text
+    page.click("#testoEsito summary")
+    text = page.inner_text("#testoEsito")
+    assert "IMG_7.jpg = Roma_007.jpg" in text, text
 
 
 def test_nothing_archived_is_not_called_archived(page):

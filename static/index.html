@@ -74,6 +74,7 @@ progress { margin:16px 0 10px; height:6px; } progress::-webkit-progress-bar { ba
 #testoEsito .ok, #testoEsito .ko { font-size:24px; font-weight:700; }
 .ok { color:var(--ok); } .ko { color:var(--ko); }
 #testoEsito pre { color:var(--t2); margin-top:8px !important; }
+.tutti { margin-top:12px; } .tutti summary { color:var(--acc); cursor:pointer; }
 #statoNome { font-size:13px; color:var(--t2); margin-top:8px; min-height:19px; }
 #statoNome.esiste { color:var(--acc); font-weight:600; } #statoNome.ko { color:var(--ko); }
 #cartaUltimi { margin-top:30px; border-top:1px solid var(--bordo); border-bottom:1px solid var(--bordo); }
@@ -605,9 +606,13 @@ function esito(s) {
     : s.stato !== "fatto" ? "Non completato" : s.nomi.length ? "Archiviate con avvisi" : "Nessun file archiviato";
   const p = document.createElement("pre");
   p.style.marginTop = "8px";
-  p.textContent = (s.messaggio || "") + (s.errori.length > 5 ? "\n\nElenco completo:\n" + s.errori.join("\n") : "")
-    + (saltati.length > 5 ? "\n\nTutti i file già presenti:\n" + saltati.join("\n") : "");
+  p.textContent = (s.messaggio || "") + (s.errori.length > 5 ? "\n\nElenco completo:\n" + s.errori.join("\n") : "");
   $("testoEsito").append(t, p);
+  if (saltati.length > 5) {   // possono essere centinaia: elenco chiuso, il pulsante resta a portata di mano
+    const tutti = document.createElement("details"), titolo = document.createElement("summary"), elenco = document.createElement("pre");
+    tutti.className = "tutti"; titolo.textContent = `Tutti i ${saltati.length} file già presenti`; elenco.textContent = saltati.join("\n");
+    tutti.append(titolo, elenco); $("testoEsito").append(tutti);
+  }
   mostra("esito");
   ultimi();
 }
