@@ -7,13 +7,13 @@
 
 use crate::app::App;
 use crate::archive::deduplication::Index;
-use crate::archive::naming;
-use crate::archive::storage;
+use crate::archive::{naming, originals, storage};
 use crate::media::{self, metadata, video, Kind};
+use crate::persistence::Fingerprint;
 use crate::session::{now_secs, Mode, State};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -42,14 +42,44 @@ struct Item {
     key: (DateTime, u32, String, u32),
 }
 
-type Converted = Result<PathBuf, String>;
+/// The converted temporary file and the SHA-256 of its content.
+type Converted = Result<(PathBuf, String), String>;
 
 enum Action {
-    /// Already in this archive.
-    Duplicate,
-    /// Same content as an earlier file of this upload: skipped only if that one gets archived.
+    /// Already in this archive, as the file with this name.
+    Duplicate(String),
+    /// Same content (SHA-256) as an earlier file of this upload: skipped only if that one gets archived.
     SameAs(String),
     Convert(JoinHandle<Converted>),
+}
+
+/// Where an upload is archived, and the last number taken there.
+struct Destination {
+    name: String,
+    folder: PathBuf,
+    owner: Option<(u32, u32)>,
+    digits: usize,
+    number: u64,
+}
+
+impl Destination {
+    fn new(app: &App, name: String, files: usize) -> Self {
+        let photos = &app.cfg.photos_dir;
+        let number = naming::folder_contents(photos, &name)
+            .map(|c| c.0)
+            .unwrap_or(0);
+        Self {
+            folder: photos.join(&name),
+            owner: storage::owner_of(photos),
+            digits: (number + files as u64).to_string().len().max(3),
+            number,
+            name,
+        }
+    }
+
+    fn temp(&self, id: &str, n: u32) -> PathBuf {
+        self.folder.join(format!(".{id}_{n:04}.parziale"))
+    }
 }
 
 pub async fn run(app: Arc<App>, mut queue: mpsc::UnboundedReceiver<String>) {
@@ -72,7 +102,7 @@ pub async fn run(app: Arc<App>, mut queue: mpsc::UnboundedReceiver<String>) {
             Err(Failure::Fatal(e)) => {
                 tracing::error!(session = %id, error = %e, "archive failed");
                 let name = snapshot.name.clone();
-                keep_leftovers(&app, &id);
+                settle_originals(&app, &id);
                 let kept = app
                     .snapshot(&id)
                     .and_then(|s| s.kept)
@@ -99,7 +129,7 @@ pub async fn run(app: Arc<App>, mut queue: mpsc::UnboundedReceiver<String>) {
 }
 
 async fn finish(app: &App, id: &str) {
-    keep_leftovers(app, id);
+    settle_originals(app, id);
     app.update(id, |s| {
         s.detail.clear();
         s.finished = Some(now_secs());
@@ -119,27 +149,43 @@ async fn finish(app: &App, id: &str) {
     app.save_finished(id).await;
 }
 
-/// Originals still in the upload folder were not archived (failed, stopped archive): they are moved,
-/// with their original names, to `non-archiviati/<name> - <id>/` and kept for `GIORNI_NON_ARCHIVIATI`.
-/// Archived files and duplicates were already removed, so whatever is left is exactly what is missing.
-pub fn keep_leftovers(app: &App, id: &str) {
+/// Name in `originali/` of an original archived as `file_name`: next to each other in the same order.
+fn kept_name(file_name: &str, original_name: &str) -> Option<String> {
+    let stem = file_name.rsplit_once('.').map_or(file_name, |(stem, _)| stem);
+    Some(format!("{stem} - {original_name}"))
+}
+
+/// Empties the upload folder without deleting anything: the originals of what is in the archive go to
+/// `originali/` (for `GIORNI_ORIGINALI`), all the others to `non-archiviati/` (for `GIORNI_NON_ARCHIVIATI`,
+/// and the messages say so), each in a folder `<name> - <id>`.
+pub fn settle_originals(app: &App, id: &str) {
     let Some(s) = app.snapshot(id) else { return };
     let folder = format!("{} - {}", s.name.replace(['/', '\\'], "_"), id);
-    let dest = app.cfg.kept_dir().join(&folder);
+    let archived = app.cfg.originals_dir().join(&folder);
+    let failed = app.cfg.kept_dir().join(&folder);
     let mut moved = 0u32;
-    for r in s.received.values() {
-        if !r.path.is_file() {
-            continue;
-        }
-        match storage::keep_original(&r.path, &dest, &r.original_name) {
-            Ok(_) => moved += 1,
-            Err(e) => {
-                tracing::error!(file = %r.original_name, error = %e, "could not keep original")
+    for r in s.received.values().filter(|r| r.path.is_file()) {
+        match &r.kept_name {
+            Some(name) => {
+                let kept = app.cfg.originals_days > 0
+                    && originals::keep(&r.path, &archived, name)
+                        .inspect_err(|e| tracing::warn!(file = %r.original_name, error = %e, "original not kept"))
+                        .is_ok();
+                if !kept {
+                    let _ = std::fs::remove_file(&r.path); // it is in the archive
+                }
             }
+            None => match originals::keep(&r.path, &failed, &r.original_name) {
+                Ok(_) => moved += 1,
+                Err(e) => {
+                    tracing::error!(file = %r.original_name, error = %e, "could not keep original")
+                }
+            },
         }
     }
     if moved > 0 {
-        tracing::info!(session = %id, files = moved, folder = %dest.display(), "originals not archived kept");
+        let _ = storage::sync_dir(&failed);
+        tracing::info!(session = %id, files = moved, folder = %failed.display(), "originals not archived kept");
         app.update(id, |s| {
             let before = s.kept.as_ref().map(|k| k.0).unwrap_or(0);
             s.kept = Some((before + moved, format!("non-archiviati/{folder}")));
@@ -198,12 +244,12 @@ async fn analyse(app: &App, id: &str) -> Result<Vec<Item>, Failure> {
         })
         .await
         .unwrap_or_default();
-        if !matches!(kind, Kind::Video(_) | Kind::Unknown) {
+        if !matches!(kind, Kind::Video(_) | Kind::Unsupported(_)) {
             offsets.push(exif.offset_minutes);
         }
         let (taken, subsec) = match &kind {
             Kind::Video(v) => (v.taken, 0),
-            Kind::Unknown => (None, 0),
+            Kind::Unsupported(_) => (None, 0),
             _ => (exif.taken, exif.subsec_ms),
         };
         let dated = taken.is_some();
@@ -333,27 +379,28 @@ async fn reconcile_publishing(app: &App, id: &str, folder: &Path, archive: &str)
             tracing::warn!(session = %id, file = %final_name, "a file with this name exists but is not ours: not counted");
         }
         if ours {
-            let sha = r.sha256.clone().unwrap_or_default();
+            let published = folder.join(&final_name);
+            let content = tokio::task::spawn_blocking(move || storage::sha256_file(&published));
+            let file = Fingerprint {
+                sha256: r.sha256.clone().unwrap_or_default(),
+                file_name: final_name.clone(),
+                file_sha256: content.await.ok().and_then(Result::ok),
+            };
             app.update(id, |s| {
+                let mut kept = kept_name(&final_name, &r.original_name);
                 if r.keep_original {
+                    kept = None;
                     s.warnings
                         .push(format!("{}: archiviato solo in parte", r.original_name));
                 }
                 s.names.push(final_name.clone());
-                s.processed += 1;
                 if final_name.ends_with(".mp4") {
                     s.videos += 1;
                 }
-                if let Some(r) = s.received.get_mut(&n) {
-                    r.done = true;
-                    r.publishing = None;
-                }
+                s.close(n, kept);
             });
-            if let Err(e) = app.save_published(id, archive, &sha, &final_name).await {
+            if let Err(e) = app.save_published(id, archive, file).await {
                 tracing::error!(error = %e, "could not record reconciled file");
-            }
-            if !r.keep_original {
-                let _ = std::fs::remove_file(&r.path);
             }
             tracing::info!(session = %id, file = %final_name, "reconciled a file published before the restart");
         } else {
@@ -368,12 +415,18 @@ async fn reconcile_publishing(app: &App, id: &str, folder: &Path, archive: &str)
 }
 
 /// What the archived version of a file lacks, if anything: then its original is kept as well.
-fn missing_part(kind: &Kind) -> Option<&'static str> {
+fn missing_part(kind: &Kind) -> Option<String> {
     match kind {
-        Kind::Video(v) if v.audio_unusable => Some("audio non leggibile, archiviato senza suono"),
-        Kind::Image { animated: true, .. } => {
-            Some("animazione, archiviato solo il primo fotogramma")
+        Kind::Video(v) if v.audio_unusable => {
+            Some("audio non leggibile, archiviato senza suono".into())
         }
+        Kind::Image(p) if p.frames > 1 && p.can_move => {
+            Some("animazione, archiviato solo il primo fotogramma".into())
+        }
+        Kind::Image(p) if p.frames > 1 => Some(format!(
+            "contiene {} immagini, archiviata solo la prima",
+            p.frames
+        )),
         _ => None,
     }
 }
@@ -406,8 +459,8 @@ fn spawn_conversion(app: &Arc<App>, id: &str, item: &Item, temp: PathBuf) -> Joi
                 .await
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
-            Kind::Image { heif, .. } => {
-                media::image::to_jpeg(&src, &temp, q, *heif, orientation, &app.cancel)
+            Kind::Image(p) => {
+                media::image::to_jpeg(&src, &temp, q, p.heif, orientation, &app.cancel)
                     .await
                     .map_err(|e| format!("immagine non convertita, forse rovinata: {e}"))
             }
@@ -435,34 +488,41 @@ fn spawn_conversion(app: &Arc<App>, id: &str, item: &Item, temp: PathBuf) -> Joi
                 .await
                 .map(|plan| tracing::info!(file = %name, ?plan, "video archived"))
             }
-            Kind::Unknown => Err(media::NOT_MEDIA.to_string()),
+            Kind::Unsupported(reason) => Err((*reason).to_string()),
         };
-        // Check the result before it can be published.
+        // Check the result before it can be published; videos were already checked by `video::convert`,
+        // which can still retry in software. Its content is what recognises the archived file later.
         let result = match result {
-            Ok(()) => match &kind {
-                // Already checked by `video::convert`, which can still retry in software.
-                Kind::Video(_) => Ok(()),
-                _ => {
-                    let (t, s, copied) = (temp.clone(), src.clone(), matches!(kind, Kind::Jpeg));
-                    tokio::task::spawn_blocking(move || media::check_photo(&t, &s, copied))
-                        .await
-                        .unwrap_or_else(|e| Err(e.to_string()))
-                }
-            },
+            Ok(()) => {
+                let (t, s, copied) = (temp.clone(), src.clone(), matches!(kind, Kind::Jpeg));
+                let video = kind.is_video();
+                tokio::task::spawn_blocking(move || {
+                    if !video {
+                        media::check_photo(&t, &s, copied)?;
+                    }
+                    storage::sha256_file(&t).map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            }
             Err(e) => Err(e),
         };
-        if !kind.is_video() && result.is_ok() {
-            tracing::info!(file = %name, seconds = started.elapsed().as_secs_f32(), "photo converted");
+        match result {
+            Ok(content) => {
+                if !kind.is_video() {
+                    tracing::info!(file = %name, seconds = started.elapsed().as_secs_f32(), "photo converted");
+                }
+                Ok((temp, content))
+            }
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&temp).await;
+                Err(if app.cancel.is_cancelled() {
+                    "interrotto".into()
+                } else {
+                    e
+                })
+            }
         }
-        if let Err(e) = result {
-            let _ = tokio::fs::remove_file(&temp).await;
-            return Err(if app.cancel.is_cancelled() {
-                "interrotto".into()
-            } else {
-                e
-            });
-        }
-        Ok(temp)
     })
 }
 
@@ -487,199 +547,12 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<(), Failure> {
     });
     let name = prepare_folder(app, id)?;
     app.save(id).await;
-    let folder = app.cfg.photos_dir.join(&name);
+    let mut dest = Destination::new(app, name, items.len());
+    let twins = find_twins(app, id, &dest, &items).await?;
+    let actions = plan(app, id, &dest, &items, &twins);
+    publish_all(app, id, &mut dest, &items, actions).await?;
 
-    // Fingerprints of this archive (learning the JPEGs already there the first time).
-    let index = {
-        let db = app.db.clone();
-        let folder = folder.clone();
-        let name = name.clone();
-        let app2 = Arc::clone(app);
-        let id2 = id.to_string();
-        tokio::task::spawn_blocking(move || {
-            let mut index = Index::load(&db, &name);
-            index.learn_existing(&db, &folder, &name, &|i, n| {
-                app2.set_detail(&id2, format!("controllo dei file già presenti: {i} di {n}"))
-            });
-            index
-        })
-        .await?
-    };
-    app.set_detail(id, String::new());
-
-    let highest = naming::folder_contents(&app.cfg.photos_dir, &name)
-        .map(|c| c.0)
-        .unwrap_or(0);
-    let digits = std::cmp::max(3, (highest + items.len() as u64).to_string().len());
-
-    // Plan: duplicates are skipped, everything else starts converting (bounded by the slots).
-    let mut seen = std::collections::HashSet::new();
-    let mut actions = Vec::with_capacity(items.len());
-    for it in &items {
-        let temp = folder.join(format!(".{}_{:04}.parziale", id, it.n));
-        match &it.sha256 {
-            Some(h) if index.is_duplicate(&folder, h) => actions.push(Action::Duplicate),
-            Some(h) if seen.contains(h) => actions.push(Action::SameAs(h.clone())),
-            _ => actions.push(Action::Convert(spawn_conversion(app, id, it, temp))),
-        }
-        if let Some(h) = &it.sha256 {
-            seen.insert(h.clone());
-        }
-    }
-    // Contents archived by this upload: a later copy of the same file is a duplicate only then.
-    let mut archived: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-    // Publish strictly in chronological order.
-    let owner = storage::owner_of(&app.cfg.photos_dir);
-    let mut number = highest;
-    let mut fatal: Option<String> = None;
-    let mut queue = items.iter().zip(actions);
-    for (it, action) in queue.by_ref() {
-        let action = match action {
-            Action::SameAs(h) if archived.contains(&h) => Action::Duplicate,
-            Action::SameAs(_) => {
-                // The first copy was not archived: this one gets its own chance.
-                let temp = folder.join(format!(".{}_{:04}.parziale", id, it.n));
-                Action::Convert(spawn_conversion(app, id, it, temp))
-            }
-            other => other,
-        };
-        match action {
-            Action::Duplicate | Action::SameAs(_) => {
-                app.update(id, |s| s.duplicates += 1);
-                // An identical file is in the archive: this original is not needed.
-                let _ = std::fs::remove_file(&it.path);
-            }
-            Action::Convert(handle) => {
-                let converted = handle
-                    .await
-                    .unwrap_or_else(|e| Err(format!("errore interno: {e}")));
-                if app.cancel.is_cancelled() {
-                    return Err(Failure::Interrupted);
-                }
-                match converted {
-                    Err(reason) => {
-                        tracing::warn!(file = %it.original_name, %reason, "file skipped");
-                        app.update(id, |s| {
-                            s.errors.push(format!("{}: {}", it.original_name, reason))
-                        });
-                    }
-                    Ok(temp) => {
-                        let ext = if it.kind.is_video() { "mp4" } else { "jpg" };
-                        let final_name = naming::archive_file_name(&name, number + 1, digits, ext);
-                        let final_path = folder.join(&final_name);
-                        if final_path.exists() {
-                            let _ = std::fs::remove_file(&temp);
-                            app.update(id, |s| {
-                                s.errors.push(format!(
-                                    "{}: esiste gia' un file con questo nome",
-                                    it.original_name
-                                ))
-                            });
-                        } else {
-                            let size = std::fs::metadata(&temp).map(|m| m.len()).ok();
-                            let missing = missing_part(&it.kind);
-                            app.change(id, |s| {
-                                if let Some(r) = s.received.get_mut(&it.n) {
-                                    r.publishing = Some(final_name.clone());
-                                    r.publishing_size = size;
-                                    r.keep_original = missing.is_some();
-                                }
-                            })
-                            .await;
-                            let (t, f) = (temp.clone(), final_path.clone());
-                            let published = tokio::task::spawn_blocking(move || {
-                                storage::publish_no_overwrite(&t, &f)
-                            })
-                            .await;
-                            match published {
-                                Ok(Ok(())) => {
-                                    number += 1;
-                                    storage::give_owner(&final_path, owner);
-                                    app.update(id, |s| {
-                                        s.names.push(final_name.clone());
-                                        if it.kind.is_video() {
-                                            s.videos += 1;
-                                        }
-                                        if !it.dated {
-                                            s.undated += 1;
-                                        }
-                                        s.processed += 1;
-                                        s.detail.clear();
-                                        if let Some(m) = missing {
-                                            s.warnings.push(format!("{}: {m}", it.original_name));
-                                        }
-                                        if let Some(r) = s.received.get_mut(&it.n) {
-                                            r.done = true;
-                                            r.publishing = None;
-                                            r.publishing_size = None;
-                                        }
-                                    });
-                                    if let Some(h) = &it.sha256 {
-                                        archived.insert(h.clone());
-                                    }
-                                    let sha = it.sha256.clone().unwrap_or_default();
-                                    let saved =
-                                        app.save_published(id, &name, &sha, &final_name).await;
-                                    // The file is archived either way: its original is not needed,
-                                    // unless something is missing (`keep_leftovers` moves it).
-                                    if missing.is_none() {
-                                        let _ = std::fs::remove_file(&it.path);
-                                    }
-                                    if let Err(e) = saved {
-                                        // Going on would archive files the database does not know about
-                                        // (no duplicate detection, wrong numbering after a restart).
-                                        tracing::error!(error = %e, "could not record published file: archive stopped");
-                                        fatal = Some(format!("database non scrivibile: {e}"));
-                                        break;
-                                    }
-                                    continue;
-                                }
-                                Ok(Err(e)) => {
-                                    let _ = std::fs::remove_file(&temp);
-                                    app.update(id, |s| {
-                                        s.errors.push(format!("{}: {}", it.original_name, e))
-                                    });
-                                }
-                                Err(e) => {
-                                    app.update(id, |s| {
-                                        s.errors.push(format!("{}: {}", it.original_name, e))
-                                    });
-                                }
-                            }
-                            app.update(id, |s| {
-                                if let Some(r) = s.received.get_mut(&it.n) {
-                                    r.publishing = None;
-                                    r.publishing_size = None;
-                                }
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        app.change(id, |s| {
-            s.processed += 1;
-            s.detail.clear();
-            if let Some(r) = s.received.get_mut(&it.n) {
-                r.done = true;
-            }
-        })
-        .await;
-    }
-
-    if let Some(e) = fatal {
-        // Stop the conversions already started and remove their temp files.
-        for (it, action) in queue {
-            if let Action::Convert(handle) = action {
-                handle.abort();
-                let _ = handle.await;
-            }
-            let _ = std::fs::remove_file(folder.join(format!(".{}_{:04}.parziale", id, it.n)));
-        }
-        return Err(Failure::Fatal(e));
-    }
-    keep_leftovers(app, id);
+    settle_originals(app, id);
     let snapshot = app
         .snapshot(id)
         .ok_or(Failure::Fatal("sessione sparita".into()))?;
@@ -695,6 +568,211 @@ async fn execute(app: &Arc<App>, id: &str) -> Result<(), Failure> {
     });
     app.notify(&message).await;
     Ok(())
+}
+
+/// Which of these files are in the folder already: SHA-256 of the original → name of the archived file.
+/// The first time, the JPEGs already there are learned.
+async fn find_twins(
+    app: &Arc<App>,
+    id: &str,
+    dest: &Destination,
+    items: &[Item],
+) -> Result<HashMap<String, String>, Failure> {
+    let originals: HashSet<String> = items.iter().filter_map(|it| it.sha256.clone()).collect();
+    let (app2, id2) = (Arc::clone(app), id.to_string());
+    let (folder, name) = (dest.folder.clone(), dest.name.clone());
+    let twins = tokio::task::spawn_blocking(move || {
+        let mut index = Index::load(&app2.db, &name);
+        index.learn_existing(&app2.db, &folder, &name, &|i, n| {
+            app2.set_detail(
+                &id2,
+                format!("controllo dei file già presenti: {i} di {n}"),
+            )
+        });
+        originals
+            .into_iter()
+            .filter_map(|h| {
+                let twin = index.twin(&folder, &h)?.to_string();
+                Some((h, twin))
+            })
+            .collect()
+    })
+    .await?;
+    app.set_detail(id, String::new());
+    Ok(twins)
+}
+
+/// Duplicates are skipped, everything else starts converting (bounded by the slots).
+fn plan(
+    app: &Arc<App>,
+    id: &str,
+    dest: &Destination,
+    items: &[Item],
+    twins: &HashMap<String, String>,
+) -> Vec<Action> {
+    let mut seen = HashSet::new();
+    items
+        .iter()
+        .map(|it| {
+            let original = it.sha256.as_deref();
+            if let Some(twin) = original.and_then(|h| twins.get(h)) {
+                return Action::Duplicate(twin.clone());
+            }
+            match original {
+                Some(h) if !seen.insert(h) => Action::SameAs(h.to_string()),
+                _ => Action::Convert(spawn_conversion(app, id, it, dest.temp(id, it.n))),
+            }
+        })
+        .collect()
+}
+
+/// Publishes strictly in chronological order. Stops only at a shutdown or if the database cannot be written.
+async fn publish_all(
+    app: &Arc<App>,
+    id: &str,
+    dest: &mut Destination,
+    items: &[Item],
+    actions: Vec<Action>,
+) -> Result<(), Failure> {
+    // Contents archived by this upload, with their names: a later copy of one of them is a duplicate.
+    let mut archived: HashMap<String, String> = HashMap::new();
+    let mut queue = items.iter().zip(actions);
+    while let Some((it, action)) = queue.next() {
+        let conversion = match action {
+            Action::Convert(conversion) => conversion,
+            Action::SameAs(h) if !archived.contains_key(&h) => {
+                // The first copy was not archived: this one gets its own chance.
+                spawn_conversion(app, id, it, dest.temp(id, it.n))
+            }
+            Action::Duplicate(twin) => {
+                skip(app, id, it, &twin).await;
+                continue;
+            }
+            Action::SameAs(h) => {
+                skip(app, id, it, &archived[&h]).await;
+                continue;
+            }
+        };
+        let converted = conversion
+            .await
+            .unwrap_or_else(|e| Err(format!("errore interno: {e}")));
+        if app.cancel.is_cancelled() {
+            return Err(Failure::Interrupted);
+        }
+        let published = match converted {
+            Ok((temp, content)) => publish(app, id, dest, it, &temp, content).await,
+            Err(reason) => Err(reason),
+        };
+        match published {
+            Ok(file) => {
+                archived.insert(file.sha256.clone(), file.file_name.clone());
+                if let Err(e) = app.save_published(id, &dest.name, file).await {
+                    // Going on would archive files the database does not know about (no duplicate
+                    // detection, wrong numbering after a restart).
+                    tracing::error!(error = %e, "could not record published file: archive stopped");
+                    for (it, action) in queue {
+                        if let Action::Convert(conversion) = action {
+                            conversion.abort();
+                            let _ = conversion.await;
+                        }
+                        let _ = std::fs::remove_file(dest.temp(id, it.n));
+                    }
+                    return Err(Failure::Fatal(format!("database non scrivibile: {e}")));
+                }
+            }
+            Err(reason) => {
+                tracing::warn!(file = %it.original_name, %reason, "file not archived");
+                app.change(id, |s| {
+                    s.errors.push(format!("{}: {reason}", it.original_name));
+                    s.close(it.n, None);
+                })
+                .await;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A file that is in the archive already, as `twin`.
+async fn skip(app: &App, id: &str, it: &Item, twin: &str) {
+    app.change(id, |s| {
+        s.duplicates += 1;
+        s.skipped.push(format!("{} = {twin}", it.original_name));
+        s.close(it.n, Some(format!("saltato - {}", it.original_name)));
+    })
+    .await;
+}
+
+/// Gives the converted file the next free number in the folder and updates the session (in memory: the
+/// caller saves it together with the fingerprint).
+async fn publish(
+    app: &App,
+    id: &str,
+    dest: &mut Destination,
+    it: &Item,
+    temp: &Path,
+    content: String,
+) -> Result<Fingerprint, String> {
+    let ext = if it.kind.is_video() { "mp4" } else { "jpg" };
+    let size = std::fs::metadata(temp).map(|m| m.len()).ok();
+    let missing = missing_part(&it.kind);
+    let before = dest.number;
+    let file_name = loop {
+        dest.number += 1;
+        let name = naming::archive_file_name(&dest.name, dest.number, dest.digits, ext);
+        let path = dest.folder.join(&name);
+        if path.exists() {
+            continue; // copied there by hand meanwhile: that number is taken
+        }
+        // Written before the file appears: after a crash it tells whose file that is.
+        app.change(id, |s| {
+            if let Some(r) = s.received.get_mut(&it.n) {
+                r.publishing = Some(name.clone());
+                r.publishing_size = size;
+                r.keep_original = missing.is_some();
+            }
+        })
+        .await;
+        let (from, to) = (temp.to_path_buf(), path.clone());
+        let result =
+            tokio::task::spawn_blocking(move || storage::publish_no_overwrite(&from, &to))
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        match result {
+            Ok(()) => {
+                storage::give_owner(&path, dest.owner);
+                break name;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                let _ = std::fs::remove_file(temp);
+                dest.number = before; // a failed file leaves no gap
+                return Err(e.to_string());
+            }
+        }
+    };
+    app.update(id, |s| {
+        s.names.push(file_name.clone());
+        if it.kind.is_video() {
+            s.videos += 1;
+        }
+        if !it.dated {
+            s.undated += 1;
+        }
+        let kept = match &missing {
+            Some(what) => {
+                s.warnings.push(format!("{}: {what}", it.original_name));
+                None
+            }
+            None => kept_name(&file_name, &it.original_name),
+        };
+        s.close(it.n, kept);
+    });
+    Ok(Fingerprint {
+        sha256: it.sha256.clone().unwrap_or_default(),
+        file_name,
+        file_sha256: Some(content),
+    })
 }
 
 /// The final message, word for word as in 1.5.0.
@@ -716,10 +794,16 @@ pub fn summary_message(s: &crate::session::Session) -> String {
         lines.push("La cartella era stata riempita nel frattempo: usato un nome nuovo".into());
     }
     if s.duplicates > 0 {
-        lines.push(format!(
-            "{} già presenti in questo archivio: saltati",
-            s.duplicates
-        ));
+        let mut line = format!("{} già presenti in questo archivio: saltati", s.duplicates);
+        if !s.skipped.is_empty() {
+            let shown: Vec<&str> = s.skipped.iter().take(5).map(String::as_str).collect();
+            line.push_str(&format!(" ({}", shown.join("; ")));
+            if s.skipped.len() > shown.len() {
+                line.push_str(&format!(" e altri {}", s.skipped.len() - shown.len()));
+            }
+            line.push(')');
+        }
+        lines.push(line);
     }
     if s.undated > 0 {
         lines.push(format!(

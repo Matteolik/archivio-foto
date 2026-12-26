@@ -21,16 +21,12 @@ pub enum Kind {
     /// JPEG or MPO: archived byte for byte.
     Jpeg,
     /// Any other picture libvips can read (HEIC/HEIF/AVIF, PNG, WebP, TIFF, GIF, BMP…).
-    Image {
-        heif: bool,
-        /// Animated: only the first frame can be archived, so the original is kept too.
-        animated: bool,
-    },
+    Image(image::Picture),
     /// Camera RAW / DNG / Apple ProRAW, developed with LibRaw.
     Raw,
     Video(VideoInfo),
-    /// Not a readable photo or video.
-    Unknown,
+    /// Not archived, with the reason shown to the user; the original is kept.
+    Unsupported(&'static str),
 }
 
 impl Kind {
@@ -40,7 +36,10 @@ impl Kind {
 }
 
 /// Message used by 1.5.0 for files that are neither photos nor videos.
-pub const NOT_MEDIA: &str = "non è una foto né un video leggibile";
+const NOT_MEDIA: Kind = Kind::Unsupported("non è una foto né un video leggibile");
+const UNKNOWN_RAW: Kind =
+    Kind::Unsupported("RAW di un tipo che il NAS non sa ancora leggere");
+const DOCUMENT: Kind = Kind::Unsupported("è un documento PDF, non una foto");
 
 fn magic(path: &Path) -> Vec<u8> {
     use std::io::Read;
@@ -54,11 +53,16 @@ fn magic(path: &Path) -> Vec<u8> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Hint {
     Jpeg,
+    Gif,
     Picture,
     Tiff,
+    /// Camera RAW inside a video container (Canon CR3): FFmpeg would take it for a video.
+    Raw,
     Movie,
+    Document,
     Unknown,
 }
 
@@ -69,7 +73,13 @@ fn hint(m: &[u8]) -> Hint {
     if m.starts_with(b"II*\0") || m.starts_with(b"MM\0*") {
         return Hint::Tiff;
     }
-    if m.starts_with(b"\x89PNG") || m.starts_with(b"GIF8") || m.starts_with(b"BM") {
+    if m.starts_with(b"GIF8") {
+        return Hint::Gif;
+    }
+    if m.starts_with(b"%PDF") {
+        return Hint::Document;
+    }
+    if m.starts_with(b"\x89PNG") || m.starts_with(b"BM") {
         return Hint::Picture;
     }
     if m.len() >= 12 && &m[0..4] == b"RIFF" && &m[8..12] == b"WEBP" {
@@ -80,58 +90,41 @@ fn hint(m: &[u8]) -> Hint {
         return match brand {
             b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
             | b"avif" | b"avis" => Hint::Picture,
+            b"crx " => Hint::Raw,
             _ => Hint::Movie,
         };
     }
     Hint::Unknown
 }
 
-/// Classifies a received file, trying the most likely tool first.
+/// Classifies a received file, trying the most likely tool first. A picture never becomes a video, even if
+/// FFmpeg could make a one-frame clip of it, except animated GIFs.
 pub async fn classify(path: &Path, cancel: &CancellationToken) -> Kind {
-    let m = magic(path);
-    match hint(&m) {
+    let picture = async || image::probe(path, cancel).await.map(Kind::Image);
+    let movie = async || video::probe(path, cancel).await.map(Kind::Video);
+    match hint(&magic(path)) {
         Hint::Jpeg => Kind::Jpeg,
-        // A picture never becomes a video, even if FFmpeg could make a one-frame clip of it, except
-        // animated GIFs. Animated WebP is not decoded by FFmpeg: first frame, original kept.
-        Hint::Picture => {
-            let gif = m.starts_with(b"GIF8");
-            let animated = (gif || m.starts_with(b"RIFF")) && image::frames(path, cancel).await > 1;
-            if gif && animated {
-                if let Some(v) = video::probe(path, cancel).await {
-                    return Kind::Video(v);
-                }
-            }
-            picture(path, animated, cancel).await
-        }
-        Hint::Movie => match video::probe(path, cancel).await {
-            Some(v) => Kind::Video(v),
-            None => picture(path, false, cancel).await,
+        Hint::Document => DOCUMENT,
+        Hint::Gif => match picture().await {
+            Some(Kind::Image(p)) if p.frames > 1 => movie().await.unwrap_or(Kind::Image(p)),
+            other => other.unwrap_or(NOT_MEDIA),
         },
-        Hint::Tiff => {
-            if raw::is_raw(path, cancel).await {
-                return Kind::Raw;
-            }
-            picture(path, false, cancel).await
-        }
-        Hint::Unknown => {
-            if raw::is_raw(path, cancel).await {
-                return Kind::Raw;
-            }
-            match picture(path, false, cancel).await {
-                Kind::Unknown => match video::probe(path, cancel).await {
-                    Some(v) => Kind::Video(v),
-                    None => Kind::Unknown,
-                },
-                k => k,
-            }
-        }
-    }
-}
-
-async fn picture(path: &Path, animated: bool, cancel: &CancellationToken) -> Kind {
-    match image::probe(path, cancel).await {
-        Some(heif) => Kind::Image { heif, animated },
-        None => Kind::Unknown,
+        Hint::Picture => picture().await.unwrap_or(NOT_MEDIA),
+        Hint::Raw if raw::is_raw(path, cancel).await => Kind::Raw,
+        Hint::Raw => UNKNOWN_RAW,
+        Hint::Tiff if raw::is_raw(path, cancel).await => Kind::Raw,
+        // The first picture of a RAW is a small preview: it must not pass for the photo.
+        Hint::Tiff if raw::starts_with_preview(path, cancel).await => UNKNOWN_RAW,
+        Hint::Tiff => picture().await.unwrap_or(NOT_MEDIA),
+        Hint::Movie => match movie().await {
+            Some(v) => v,
+            None => picture().await.unwrap_or(NOT_MEDIA),
+        },
+        Hint::Unknown if raw::is_raw(path, cancel).await => Kind::Raw,
+        Hint::Unknown => match picture().await {
+            Some(p) => p,
+            None => movie().await.unwrap_or(NOT_MEDIA),
+        },
     }
 }
 
@@ -170,8 +163,20 @@ pub fn check_photo(converted: &Path, original: &Path, copied: bool) -> Result<()
 }
 
 #[cfg(test)]
-mod check_tests {
-    use super::check_photo;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hints_from_the_first_bytes() {
+        let ftyp = |brand: &str| hint(format!("\0\0\0\x18ftyp{brand}\0\0\0\0").as_bytes());
+        assert_eq!(ftyp("heic"), Hint::Picture);
+        assert_eq!(ftyp("qt  "), Hint::Movie);
+        assert_eq!(ftyp("crx "), Hint::Raw); // Canon CR3
+        assert_eq!(hint(b"%PDF-1.7"), Hint::Document);
+        assert_eq!(hint(b"GIF89a"), Hint::Gif);
+        assert_eq!(hint(b"II*\0"), Hint::Tiff);
+        assert_eq!(hint(b""), Hint::Unknown);
+    }
 
     #[test]
     fn photo_checks() {

@@ -72,6 +72,8 @@ pub struct Config {
     pub video_threads: u32,
     /// Originals that could not be archived are kept this many days (`GIORNI_NON_ARCHIVIATI`).
     pub kept_days: u32,
+    /// Originals already archived are kept this many days, 0 = deleted at once (`GIORNI_ORIGINALI`).
+    pub originals_days: u32,
     /// An upload left half-way can be resumed for this long after its last activity (`ORE_RIPRESA`).
     pub resume_hours: f64,
     /// Extra host names the page may be opened from (`INDIRIZZI_CONSENTITI`, comma separated).
@@ -128,6 +130,7 @@ impl Config {
                 .map_err(|e| anyhow::anyhow!(e))?,
             video_threads: parse::<u32>("VIDEO_THREADS", 0)?.min(16),
             kept_days: parse::<u32>("GIORNI_NON_ARCHIVIATI", 30)?.max(1),
+            originals_days: parse("GIORNI_ORIGINALI", 30)?,
             resume_hours: parse::<f64>("ORE_RIPRESA", 48.0)?.max(0.0),
             allowed_hosts: var("INDIRIZZI_CONSENTITI", "")
                 .split(',')
@@ -169,6 +172,11 @@ impl Config {
     /// Originals that were not archived (failed conversion or stopped archive), one folder per upload.
     pub fn kept_dir(&self) -> PathBuf {
         self.upload_dir.join("non-archiviati")
+    }
+
+    /// Originals of what was archived, or was already there: a way back if something looks wrong later.
+    pub fn originals_dir(&self) -> PathBuf {
+        self.upload_dir.join("originali")
     }
 
     pub fn recent_json(&self) -> PathBuf {

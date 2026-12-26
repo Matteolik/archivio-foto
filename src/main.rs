@@ -13,6 +13,7 @@ mod telegram;
 mod worker;
 
 use crate::app::App;
+use crate::archive::{originals, storage};
 use crate::config::Config;
 use crate::media::video::{self, Encoder};
 use crate::persistence::Db;
@@ -81,32 +82,6 @@ const TELEGRAM_MAX_AGE: f64 = 24.0 * 3600.0;
 /// Finished sessions are forgotten from memory after this long (they stay in the database).
 const FINISHED_MEMORY_HOURS: f64 = 12.0;
 
-/// Kept originals older than `GIORNI_NON_ARCHIVIATI` are deleted (one folder per upload).
-fn expire_kept(cfg: &Config) {
-    let limit = Duration::from_secs(u64::from(cfg.kept_days) * 86_400);
-    let Ok(entries) = std::fs::read_dir(cfg.kept_dir()) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let old = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age > limit);
-        if old && e.path().is_dir() {
-            match std::fs::remove_dir_all(e.path()) {
-                Ok(()) => {
-                    tracing::info!(folder = %e.path().display(), "kept originals expired and deleted")
-                }
-                Err(err) => {
-                    tracing::warn!(folder = %e.path().display(), error = %err, "could not delete kept originals")
-                }
-            }
-        }
-    }
-}
-
 /// Delivers the Telegram messages kept while there was no connection (also after a restart).
 async fn deliver_messages(app: Arc<App>) {
     loop {
@@ -144,7 +119,7 @@ async fn expire_upload(app: &App, id: &str) {
         return;
     };
     let arrived = s.received.len();
-    worker::keep_leftovers(app, id);
+    worker::settle_originals(app, id);
     let dir = app.cfg.upload_dir.join(id);
     if has_files(&dir) {
         tracing::error!(session = %id, "abandoned upload: originals could not be moved, folder left");
@@ -170,7 +145,7 @@ async fn expire_upload(app: &App, id: &str) {
 }
 
 /// Closes uploads left half-way (`ORE_RIPRESA` after the last piece), forgets finished sessions kept
-/// in memory and deletes kept originals past their time. Runs every hour; the first time an hour after the
+/// in memory and deletes the originals past their time. Runs every hour; the first time an hour after the
 /// start, so an upload that expired while the NAS was off can still be resumed.
 async fn cleanup(app: Arc<App>) {
     let mut wait = Duration::from_secs_f64((app.cfg.resume_hours * 3600.0).min(3600.0));
@@ -180,10 +155,14 @@ async fn cleanup(app: Arc<App>) {
             _ = app.cancel.cancelled() => return,
         }
         wait = Duration::from_secs(3600);
-        {
-            let cfg = app.cfg.clone();
-            let _ = tokio::task::spawn_blocking(move || expire_kept(&cfg)).await;
-        }
+        let cfg = app.cfg.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            originals::expire(&cfg.kept_dir(), cfg.kept_days);
+            originals::expire(&cfg.originals_dir(), cfg.originals_days);
+            let (total, free) = storage::disk_space(&cfg.upload_dir);
+            originals::trim(&cfg.originals_dir(), total, free);
+        })
+        .await;
         let now = session::now_secs();
         let old: Vec<(String, State)> = app
             .sessions()
@@ -237,6 +216,13 @@ async fn serve() -> anyhow::Result<()> {
             "imported data from version 1.5.0"
         );
     }
+    let dropped = db.drop_ambiguous_fingerprints()?;
+    if dropped > 0 {
+        tracing::info!(
+            dropped,
+            "fingerprints of older versions pointing at a name given to another file: dropped"
+        );
+    }
 
     // Active sessions: uploads stay available, interrupted conversions are queued again.
     let mut sessions = HashMap::new();
@@ -260,7 +246,7 @@ async fn serve() -> anyhow::Result<()> {
             for f in std::fs::read_dir(entry.path())?.flatten() {
                 let fname = f.file_name().to_string_lossy().to_string();
                 if f.path().is_file() && !fname.ends_with(".parte") {
-                    if let Err(e) = archive::storage::keep_original(&f.path(), &dest, &fname) {
+                    if let Err(e) = originals::keep(&f.path(), &dest, &fname) {
                         tracing::error!(file = %f.path().display(), error = %e, "could not keep original");
                         keep_dir = true;
                     }

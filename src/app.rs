@@ -2,7 +2,7 @@
 
 use crate::config::Config;
 use crate::media::video::Encoder;
-use crate::persistence::Db;
+use crate::persistence::{Db, Fingerprint};
 use crate::session::Session;
 use crate::telegram::Telegram;
 use std::collections::{HashMap, HashSet};
@@ -106,23 +106,14 @@ impl App {
         &self,
         id: &str,
         archive: &str,
-        sha256: &str,
-        file_name: &str,
+        file: Fingerprint,
     ) -> anyhow::Result<()> {
         let _guard = self.save_lock.lock().await;
         let snapshot = self
             .snapshot(id)
             .ok_or_else(|| anyhow::anyhow!("session gone"))?;
-        let db = self.db.clone();
-        let (archive, sha256, file_name) = (
-            archive.to_string(),
-            sha256.to_string(),
-            file_name.to_string(),
-        );
-        tokio::task::spawn_blocking(move || {
-            db.save_published(&snapshot, &archive, &sha256, &file_name)
-        })
-        .await?
+        let (db, archive) = (self.db.clone(), archive.to_string());
+        tokio::task::spawn_blocking(move || db.save_published(&snapshot, &archive, &file)).await?
     }
 
     /// Persists a finished session and adds it to the history.

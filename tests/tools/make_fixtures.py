@@ -72,3 +72,41 @@ print(sorted(os.listdir(out)))
 #      -c:v libx264 -profile:v high -pix_fmt yuv420p -crf 30 -c:a aac -ac 2 \
 #      -metadata creation_time=2026-08-02T06:00:00Z -movflags +faststart l_h264_sdr.mp4
 # j_hdr_ruotato.MOV (HEVC 10-bit HLG, rotated, Apple tags) and k_clip444.mp4 come from the 1.5.0 test set.
+
+# 10. files that must not be archived as if they were one photo (2.0.7)
+def unknown_raw(path, w=4032, h=3024, pw=64, ph=48):
+    """A DNG as cameras write it: IFD0 is a small preview, the real picture sits in a SubIFD, here with a
+    compression no decoder knows (like JPEG XL for LibRaw 0.21)."""
+    s, l = lambda *v: struct.pack(f"<{len(v)}H", *v), lambda *v: struct.pack(f"<{len(v)}I", *v)
+    preview = bytes((x * 255 // pw, y * 255 // ph, 128)[c] for y in range(ph) for x in range(pw) for c in range(3))
+    raw, model = bytes(2000), b"iPhone 16 Pro\0"
+
+    def ifd(entries, at):
+        body, data, off = s(len(entries)), b"", at + 2 + 12 * len(entries) + 4
+        for tag, kind, count, value in sorted(entries):
+            inline = len(value) <= 4
+            body += struct.pack("<HHI", tag, kind, count) + (value.ljust(4, b"\0") if inline else l(off + len(data)))
+            data += b"" if inline else value + b"\0" * (len(value) % 2)
+        return body + l(0) + data
+
+    def both(sub, preview_at, raw_at):
+        one = [(254, 4, 1, l(1)), (256, 4, 1, l(pw)), (257, 4, 1, l(ph)), (258, 3, 3, s(8, 8, 8)), (259, 3, 1, s(1)),
+               (262, 3, 1, s(2)), (271, 2, 6, b"Apple\0"), (272, 2, len(model), model), (273, 4, 1, l(preview_at)),
+               (277, 3, 1, s(3)), (278, 4, 1, l(ph)), (279, 4, 1, l(len(preview))), (284, 3, 1, s(1)),
+               (330, 4, 1, l(sub)), (50706, 1, 4, bytes((1, 7, 1, 0)))]
+        two = [(254, 4, 1, l(0)), (256, 4, 1, l(w)), (257, 4, 1, l(h)), (258, 3, 3, s(16, 16, 16)),
+               (259, 3, 1, s(60000)), (262, 3, 1, s(34892)), (273, 4, 1, l(raw_at)), (277, 3, 1, s(3)),
+               (278, 4, 1, l(h)), (279, 4, 1, l(len(raw))), (284, 3, 1, s(1))]
+        first = ifd(one, 8)
+        return first, ifd(two, 8 + len(first))
+
+    a, b = both(0, 0, 0)
+    sub, preview_at = 8 + len(a), 8 + len(a) + len(b)
+    a, b = both(sub, preview_at, preview_at + len(preview))
+    open(path, "wb").write(b"II*\0" + l(8) + a + b + preview + raw)
+
+unknown_raw(f"{out}/m_raw_ignoto.dng")
+quadro(320, 240, (120, 200, 120)).save(f"{out}/n_due_foto.heic", save_all=True, quality=60,
+                                       append_images=[quadro(320, 240, (200, 120, 120))])
+quadro(300, 400, (250, 250, 250)).save(f"{out}/o_biglietto.pdf", save_all=True,
+                                       append_images=[quadro(300, 400, (240, 240, 200))])

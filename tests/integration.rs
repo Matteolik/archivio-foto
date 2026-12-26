@@ -1268,3 +1268,309 @@ async fn video_without_readable_sound_keeps_its_original() {
     assert_eq!(std::fs::read(kept.join("spaziale.mov")).expect("kept"), b);
     assert!(!dir.path().join("arrivo").join(&id).exists());
 }
+
+/// One upload with these files; returns the final state.
+async fn send(s: &Server, name: &str, mode: &str, files: &[PathBuf]) -> Value {
+    let (_, r) = new_session(s, name, mode, files.len()).await;
+    let id = r["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{r}"))
+        .to_string();
+    for (i, f) in files.iter().enumerate() {
+        upload(s, &id, i, f, 1 << 20).await;
+    }
+    archive_and_wait(s, &id).await
+}
+
+/// Different photos of the same size: JPEGs are archived byte for byte, so each can be found again.
+fn jpegs(dir: &Path, count: u8) -> Vec<PathBuf> {
+    let src = std::fs::read(fixture("a_jpeg_orient6.jpg")).expect("fixture");
+    (1..=count)
+        .map(|n| {
+            let p = dir.join(format!("IMG_{n}.jpg"));
+            std::fs::write(&p, [&src[..], &[n]].concat()).expect("write");
+            p
+        })
+        .collect()
+}
+
+/// True if the folder holds a file with exactly this content.
+fn holds(folder: &Path, original: &Path) -> bool {
+    let wanted = std::fs::read(original).expect("original");
+    listing(folder)
+        .iter()
+        .any(|f| std::fs::read(folder.join(f)).is_ok_and(|b| b == wanted))
+}
+
+#[tokio::test]
+async fn photo_is_no_duplicate_when_its_name_now_belongs_to_another() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let s = Server::start(dir.path(), &[]);
+    let photos = jpegs(dir.path(), 6);
+    let folder = s.photos().join("Roma");
+    send(&s, "Roma", "nuova", &photos[..3]).await;
+    send(&s, "Roma", "coda", &photos[3..]).await;
+    // Folder deleted on the NAS and made again, starting from the second half: photos 4-6 now have the
+    // names photos 1-3 had.
+    std::fs::remove_dir_all(&folder).expect("rm");
+    send(&s, "Roma", "nuova", &photos[3..]).await;
+    let st = send(&s, "Roma", "coda", &photos[..3]).await;
+    assert_eq!(st["doppioni"], json!(0), "{st}");
+    for p in &photos {
+        assert!(holds(&folder, p), "{} is missing: {st}", p.display());
+    }
+}
+
+#[tokio::test]
+async fn skipped_duplicates_are_named_with_their_twin() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let s = Server::start(dir.path(), &[]);
+    let photos = jpegs(dir.path(), 7);
+    send(&s, "Roma", "nuova", &photos[..2]).await;
+    let st = send(&s, "Roma", "coda", &photos[1..3]).await;
+    assert_eq!(st["saltati"], json!(["IMG_2.jpg = Roma_002.jpg"]), "{st}");
+    let msg = st["messaggio"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("1 già presenti in questo archivio: saltati (IMG_2.jpg = Roma_002.jpg)"),
+        "{msg}"
+    );
+    // Many of them: the message stays short, the list is complete.
+    send(&s, "Roma", "coda", &photos[3..]).await;
+    let st = send(&s, "Roma", "coda", &photos).await;
+    assert_eq!(st["saltati"].as_array().map(Vec::len), Some(7), "{st}");
+    let msg = st["messaggio"].as_str().unwrap_or("");
+    assert!(msg.contains("e altri 2)"), "{msg}");
+}
+
+#[tokio::test]
+async fn fingerprints_of_older_versions_are_put_right() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut s = Server::start(dir.path(), &[]);
+    let photos = jpegs(dir.path(), 3);
+    // Two photos that were converted, so their content cannot prove where they come from.
+    let made: Vec<PathBuf> = photos[..2]
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let q = dir.path().join(format!("HEIC_{}.jpg", i + 1));
+            std::fs::write(&q, [&std::fs::read(p).expect("read")[..], b"h"].concat())
+                .expect("write");
+            q
+        })
+        .collect();
+    send(&s, "Roma", "nuova", &made).await;
+    let _ = s.child.kill();
+    let _ = s.child.wait();
+    let folder = s.photos().join("Roma");
+    for f in listing(&folder) {
+        let p = folder.join(f);
+        let mut b = std::fs::read(&p).expect("read");
+        b.push(0); // no longer the bytes of the original, like a converted HEIC
+        std::fs::write(&p, b).expect("write");
+    }
+    // The database as 2.0.6 leaves it, with photo 3 still pointing at a name that went to another photo.
+    use sha2::{Digest, Sha256};
+    let stale = hex::encode(Sha256::digest(std::fs::read(&photos[2]).expect("read")));
+    {
+        let c = db(dir.path());
+        c.execute_batch("ALTER TABLE fingerprints DROP COLUMN file_sha256")
+            .expect("2.0.6 schema");
+        c.execute(
+            "INSERT INTO fingerprints(archive, sha256, file_name) VALUES ('roma', ?1, 'Roma_001.jpg')",
+            [&stale],
+        )
+        .expect("stale row");
+    }
+    let mirror = dir.path().join("arrivo/impronte");
+    let file = mirror.join(&listing(&mirror)[0]);
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&file).expect("json")).expect("json");
+    v["impronte"][&stale] = json!("Roma_001.jpg");
+    std::fs::write(&file, v.to_string()).expect("json");
+
+    // Twice, because the JSON copy is read again at every start.
+    let s = s.crash_and_restart().crash_and_restart();
+    let st = send(&s, "Roma", "coda", &[photos[2].clone(), made[1].clone()]).await;
+    assert!(holds(&folder, &photos[2]), "{st}");
+    assert_eq!(
+        st["saltati"],
+        json!(["HEIC_2.jpg = Roma_002.jpg"]),
+        "a photo archived by an older version is still recognised: {st}"
+    );
+}
+
+#[tokio::test]
+async fn unknown_raw_is_kept_not_archived_as_its_preview() {
+    if !tools_available() {
+        eprintln!("media tools missing: test skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let s = Server::start(dir.path(), &[]);
+    let raw = fixture("m_raw_ignoto.dng");
+    let st = send(&s, "Raw", "nuova", std::slice::from_ref(&raw)).await;
+    assert_eq!(
+        st["errori"],
+        json!(["m_raw_ignoto.dng: RAW di un tipo che il NAS non sa ancora leggere"]),
+        "{st}"
+    );
+    assert!(listing(&s.photos().join("Raw")).is_empty());
+    let id = st["id"].as_str().expect("id");
+    let kept = dir
+        .path()
+        .join(format!("arrivo/non-archiviati/Raw - {id}/m_raw_ignoto.dng"));
+    assert_eq!(
+        std::fs::read(kept).expect("kept"),
+        std::fs::read(raw).expect("fixture")
+    );
+}
+
+#[tokio::test]
+async fn documents_and_files_with_more_pictures_keep_their_original() {
+    if !tools_available() {
+        eprintln!("media tools missing: test skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    // A scan of three pages in one TIFF.
+    let page = |n: u8| {
+        let p = dir.path().join(format!("p{n}.png"));
+        let color = format!("color=c=0x{n}0{n}0{n}0:s=120x90");
+        ffmpeg(&["-f", "lavfi", "-i", &color, "-frames:v", "1"], &p);
+        p.display().to_string()
+    };
+    let scan = dir.path().join("tre_pagine.tiff");
+    assert!(Command::new("vips")
+        .arg("arrayjoin")
+        .arg([page(1), page(2), page(3)].join(" "))
+        .arg(format!("{}[page-height=90]", scan.display()))
+        .args(["--across", "1"])
+        .status()
+        .is_ok_and(|s| s.success()));
+    let files = [scan, fixture("n_due_foto.heic"), fixture("o_biglietto.pdf")];
+    let s = Server::start(dir.path(), &[]);
+    let st = send(&s, "Pagine", "nuova", &files).await;
+    let mut warnings: Vec<&str> = st["avvisi"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    warnings.sort();
+    assert_eq!(
+        warnings,
+        [
+            "n_due_foto.heic: contiene 2 immagini, archiviata solo la prima",
+            "tre_pagine.tiff: contiene 3 immagini, archiviata solo la prima"
+        ],
+        "{st}"
+    );
+    assert_eq!(
+        st["errori"],
+        json!(["o_biglietto.pdf: è un documento PDF, non una foto"])
+    );
+    assert_eq!(
+        listing(&s.photos().join("Pagine")),
+        ["Pagine_001.jpg", "Pagine_002.jpg"]
+    );
+    let id = st["id"].as_str().expect("id");
+    assert_eq!(
+        listing(
+            &dir.path()
+                .join(format!("arrivo/non-archiviati/Pagine - {id}"))
+        ),
+        ["n_due_foto.heic", "o_biglietto.pdf", "tre_pagine.tiff"]
+    );
+}
+
+#[tokio::test]
+async fn a_taken_number_does_not_stop_the_following_photos() {
+    if !tools_available() {
+        eprintln!("media tools missing: test skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    // The oldest file is a video slow to convert, so there is time to put a file in the way.
+    let clip = dir.path().join("lento.mp4");
+    let old = ["-metadata", "creation_time=2020-01-01T00:00:00Z"];
+    let source = ["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30", "-t", "4"];
+    ffmpeg(
+        &[&source[..], &["-c:v", "mpeg4"], &old[..]].concat(),
+        &clip,
+    );
+    let mut files = vec![clip];
+    files.extend(jpegs(dir.path(), 2));
+    let s = Server::start(dir.path(), &[("VIDEO_PRESET", "veryslow")]);
+    let (_, r) = new_session(&s, "Gita", "nuova", files.len()).await;
+    let id = r["id"].as_str().expect("id").to_string();
+    for (i, f) in files.iter().enumerate() {
+        upload(&s, &id, i, f, 1 << 20).await;
+    }
+    let url = s.url(&format!("/api/archivia/{id}"));
+    call(reqwest::Method::POST, &url, None, &[]).await;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (_, st) = get(&s, &format!("/api/stato/{id}")).await;
+        if st["dettaglio"].as_str().unwrap_or("").starts_with("video") {
+            break;
+        }
+        assert!(Instant::now() < deadline && st["stato"] != "fatto", "{st}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let folder = s.photos().join("Gita");
+    std::fs::write(folder.join("Gita_002.jpg"), b"copied by hand").expect("write");
+    let st = wait(&s, &id).await;
+    assert_eq!(st["errori"], json!([]), "{st}");
+    assert_eq!(
+        listing(&folder),
+        [
+            "Gita_001.mp4",
+            "Gita_002.jpg",
+            "Gita_003.jpg",
+            "Gita_004.jpg"
+        ]
+    );
+    assert_eq!(
+        std::fs::read(folder.join("Gita_002.jpg")).expect("read"),
+        b"copied by hand"
+    );
+}
+
+#[tokio::test]
+async fn originals_stay_for_a_month_then_go() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut s = Server::start(dir.path(), &[]);
+    let photo = jpegs(dir.path(), 1).remove(0);
+    let files = [photo.clone(), fixture("h_testo.txt")];
+    let first = send(&s, "Mese", "nuova", &files).await;
+    let second = send(&s, "Mese", "coda", std::slice::from_ref(&photo)).await;
+    let originals = dir.path().join("arrivo/originali");
+    let folder = |st: &Value| originals.join(format!("Mese - {}", st["id"].as_str().expect("id")));
+    // Archived and skipped files alike; the one that failed goes with the others not archived.
+    assert_eq!(listing(&folder(&first)), ["Mese_001 - IMG_1.jpg"]);
+    assert_eq!(listing(&folder(&second)), ["saltato - IMG_1.jpg"]);
+    assert!(holds(&folder(&first), &photo) && holds(&folder(&second), &photo));
+    let id = first["id"].as_str().expect("id");
+    let failed = dir
+        .path()
+        .join(format!("arrivo/non-archiviati/Mese - {id}"));
+    assert_eq!(listing(&failed), ["h_testo.txt"]);
+    let msg = first["messaggio"].as_str().unwrap_or("");
+    assert!(msg.contains("📁 Originali tenuti sul NAS: 1,"), "{msg}");
+    assert!(!dir.path().join("arrivo").join(id).exists());
+
+    // After 31 days the first upload is deleted, the second stays.
+    let past = std::time::SystemTime::now() - Duration::from_secs(31 * 86_400);
+    std::fs::File::open(folder(&first))
+        .and_then(|d| d.set_modified(past))
+        .expect("mtime");
+    s.env.push(("ORE_RIPRESA".into(), "0".into()));
+    let s = s.crash_and_restart();
+    until("expired originals deleted", || !folder(&first).exists()).await;
+    assert!(holds(&folder(&second), &photo));
+    drop(s);
+
+    // Switched off: nothing is kept.
+    let other = tempfile::tempdir().expect("tempdir");
+    let s = Server::start(other.path(), &[("GIORNI_ORIGINALI", "0")]);
+    send(&s, "Mese", "nuova", std::slice::from_ref(&photo)).await;
+    assert!(listing(&other.path().join("arrivo/originali")).is_empty());
+    assert_eq!(listing(&s.photos().join("Mese")), ["Mese_001.jpg"]);
+}

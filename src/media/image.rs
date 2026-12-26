@@ -11,41 +11,38 @@ use tokio_util::sync::CancellationToken;
 
 const TIMEOUT: Duration = Duration::from_secs(600);
 
-/// `Some(is_heif)` if libvips can read the file.
-pub async fn probe(path: &Path, cancel: &CancellationToken) -> Option<bool> {
-    let out = run(
-        "vipsheader",
-        &args([
-            std::ffi::OsString::from("-f"),
-            "vips-loader".into(),
-            path.into(),
-        ]),
-        false,
-        cancel,
-        Duration::from_secs(60),
-    )
-    .await
-    .ok()?;
-    if !out.success {
-        return None;
-    }
-    let loader = String::from_utf8_lossy(&out.stdout);
-    Some(loader.trim().starts_with("heif"))
+/// What libvips says about a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Picture {
+    /// HEIC/HEIF/AVIF: libheif already turns it upright.
+    pub heif: bool,
+    /// GIF or WebP: more than one frame means an animation, not several pictures.
+    pub can_move: bool,
+    /// Pictures in the file (frames, pages, a burst); only the first can be archived.
+    pub frames: u32,
 }
 
-/// Number of frames of an animated picture (GIF, WebP); 1 if still or unknown.
-pub async fn frames(path: &Path, cancel: &CancellationToken) -> u32 {
-    let a = args([
-        std::ffi::OsString::from("-f"),
-        "n-pages".into(),
-        path.into(),
-    ]);
-    match run("vipsheader", &a, false, cancel, Duration::from_secs(60)).await {
-        Ok(out) if out.success => String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .parse()
-            .unwrap_or(1),
-        _ => 1,
+/// `None` if libvips cannot read the file.
+pub async fn probe(path: &Path, cancel: &CancellationToken) -> Option<Picture> {
+    let a = args([std::ffi::OsString::from("-a"), path.into()]);
+    let out = run("vipsheader", &a, false, cancel, Duration::from_secs(60))
+        .await
+        .ok()?;
+    out.success
+        .then(|| parse_header(&String::from_utf8_lossy(&out.stdout)))
+}
+
+fn parse_header(text: &str) -> Picture {
+    let field = |name: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix(": "))
+            .unwrap_or("")
+    };
+    let loader = field("vips-loader");
+    Picture {
+        heif: loader.starts_with("heif"),
+        can_move: loader.starts_with("gif") || loader.starts_with("webp"),
+        frames: field("n-pages").trim().parse().unwrap_or(1),
     }
 }
 
@@ -111,4 +108,29 @@ pub async fn to_jpeg(
         let _ = std::fs::remove_file(tmp);
     }
     result.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_fields() {
+        let heic = "x: 4032x3024 uchar, 3 bands, srgb, heifload\nwidth: 4032\nvips-loader: heifload\n\
+                    exif-ifd0-Model: iPhone (n-pages: 9)\nn-pages: 1\nheif-primary: 0\n";
+        let picture = |heif, can_move, frames| Picture {
+            heif,
+            can_move,
+            frames,
+        };
+        assert_eq!(parse_header(heic), picture(true, false, 1));
+        assert_eq!(
+            parse_header("vips-loader: webpload\nn-pages: 12\n"),
+            picture(false, true, 12)
+        );
+        assert_eq!(
+            parse_header("vips-loader: pngload\n"),
+            picture(false, false, 1)
+        );
+    }
 }

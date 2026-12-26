@@ -4,13 +4,20 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
 
-/// Free bytes available to unprivileged users (same as Python's `shutil.disk_usage().free`).
+/// Size of the disk and free bytes available to unprivileged users (0 if unknown).
 #[allow(clippy::unnecessary_cast)] // field types differ between platforms
-pub fn free_bytes(path: &Path) -> u64 {
+pub fn disk_space(path: &Path) -> (u64, u64) {
     match nix::sys::statvfs::statvfs(path) {
-        Ok(s) => (s.blocks_available() as u64).saturating_mul(s.fragment_size() as u64),
-        Err(_) => 0,
+        Ok(s) => {
+            let bytes = |blocks: u64| blocks.saturating_mul(s.fragment_size() as u64);
+            (bytes(s.blocks() as u64), bytes(s.blocks_available() as u64))
+        }
+        Err(_) => (0, 0),
     }
+}
+
+pub fn free_bytes(path: &Path) -> u64 {
+    disk_space(path).1
 }
 
 /// (uid, gid) of a path.
@@ -67,7 +74,8 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 pub fn publish_no_overwrite(temp: &Path, final_path: &Path) -> std::io::Result<()> {
     sync_file(temp)?;
     match std::fs::hard_link(temp, final_path) {
-        Ok(()) => std::fs::remove_file(temp)?,
+        // Published: a temporary name that cannot be removed now goes at the next archive.
+        Ok(()) => drop(std::fs::remove_file(temp)),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
         // Filesystems without hard links: atomic rename that refuses an existing destination.
         Err(_) => rename_no_replace(temp, final_path)?,
@@ -79,49 +87,6 @@ pub fn publish_no_overwrite(temp: &Path, final_path: &Path) -> std::io::Result<(
         }
     }
     Ok(())
-}
-
-/// Moves an original that was not archived into `kept_dir` (same filesystem: a rename, no copy),
-/// under its original name made safe; never overwrites. Returns the new path.
-pub fn keep_original(
-    src: &Path,
-    kept_dir: &Path,
-    original_name: &str,
-) -> std::io::Result<std::path::PathBuf> {
-    std::fs::create_dir_all(kept_dir)?;
-    let safe: String = original_name
-        .chars()
-        .map(|c| {
-            if c == '/' || c == '\\' || c.is_control() {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let safe = safe.trim_start_matches('.').trim();
-    let base = if safe.is_empty() { "file" } else { safe };
-    let (stem, ext) = match base.rfind('.') {
-        Some(i) if i > 0 => (&base[..i], &base[i..]),
-        _ => (base, ""),
-    };
-    for k in 1..1000u32 {
-        let name = if k == 1 {
-            format!("{stem}{ext}")
-        } else {
-            format!("{stem} ({k}){ext}")
-        };
-        let dst = kept_dir.join(name);
-        match rename_no_replace(src, &dst) {
-            Ok(()) => {
-                let _ = sync_dir(kept_dir);
-                return Ok(dst);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
 }
 
 /// True if `path` is inside `root` (no symlink escapes). Both must exist.
@@ -162,25 +127,6 @@ mod tests {
         assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&b).expect("read"), b"old");
         assert!(a.exists());
-    }
-
-    #[test]
-    fn kept_originals_get_safe_unique_names() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let kept = dir.path().join("non-archiviati").join("x");
-        for content in [b"1", b"2"] {
-            let src = dir.path().join("0001");
-            std::fs::write(&src, content).expect("write");
-            keep_original(&src, &kept, "../IMG_1.HEIC").expect("keep");
-        }
-        assert_eq!(
-            std::fs::read(kept.join("_IMG_1.HEIC")).expect("first"),
-            b"1"
-        );
-        assert_eq!(
-            std::fs::read(kept.join("_IMG_1 (2).HEIC")).expect("second"),
-            b"2"
-        );
     }
 
     #[test]

@@ -32,9 +32,10 @@ CREATE TABLE IF NOT EXISTS archives (
     name     TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS fingerprints (
-    archive   TEXT NOT NULL REFERENCES archives(key),
-    sha256    TEXT NOT NULL,
-    file_name TEXT NOT NULL,
+    archive     TEXT NOT NULL REFERENCES archives(key),
+    sha256      TEXT NOT NULL,
+    file_name   TEXT NOT NULL,
+    file_sha256 TEXT,
     PRIMARY KEY (archive, sha256)
 );
 CREATE TABLE IF NOT EXISTS outbox (
@@ -47,6 +48,16 @@ CREATE TABLE IF NOT EXISTS imports (
     imported REAL NOT NULL
 );
 "#;
+
+/// An archived file and the original it was made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fingerprint {
+    /// SHA-256 of the original.
+    pub sha256: String,
+    pub file_name: String,
+    /// SHA-256 of the archived file (`None` if archived before 2.0.7).
+    pub file_sha256: Option<String>,
+}
 
 #[derive(Clone)]
 pub struct Db {
@@ -78,6 +89,13 @@ impl Db {
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
         )?;
         conn.execute_batch(SCHEMA)?;
+        // Added in 2.0.7; older versions ignore it, so going back still works.
+        let current = conn
+            .prepare("SELECT 1 FROM pragma_table_info('fingerprints') WHERE name = 'file_sha256'")?
+            .exists([])?;
+        if !current {
+            conn.execute_batch("ALTER TABLE fingerprints ADD COLUMN file_sha256 TEXT")?;
+        }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             fingerprints_dir,
@@ -158,8 +176,7 @@ impl Db {
         &self,
         s: &Session,
         archive: &str,
-        sha256: &str,
-        file_name: &str,
+        file: &Fingerprint,
     ) -> anyhow::Result<()> {
         let data = serde_json::to_string(s)?;
         let key = casefold(archive);
@@ -169,11 +186,19 @@ impl Db {
                 "INSERT INTO archives(key, name) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET name = excluded.name",
                 params![key, archive],
             )?;
+            // The name belongs to this file now, whoever had it before.
             tx.execute(
-                "INSERT INTO fingerprints(archive, sha256, file_name) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(archive, sha256) DO UPDATE SET file_name = excluded.file_name",
-                params![key, sha256, file_name],
+                "DELETE FROM fingerprints WHERE archive = ?1 AND file_name = ?2",
+                params![key, file.file_name],
             )?;
+            if !file.sha256.is_empty() {
+                tx.execute(
+                    "INSERT INTO fingerprints(archive, sha256, file_name, file_sha256) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(archive, sha256) DO UPDATE
+                     SET file_name = excluded.file_name, file_sha256 = excluded.file_sha256",
+                    params![key, file.sha256, file.file_name, file.file_sha256],
+                )?;
+            }
             tx.execute(
                 "UPDATE sessions SET state = ?2, data = ?3 WHERE id = ?1",
                 params![s.id, s.state.as_str(), data],
@@ -185,11 +210,7 @@ impl Db {
     }
 
     /// Adds fingerprints of files that were already in the folder (never replaces existing ones).
-    pub fn learn_fingerprints(
-        &self,
-        archive: &str,
-        items: &[(String, String)],
-    ) -> anyhow::Result<()> {
+    pub fn learn_fingerprints(&self, archive: &str, files: &[Fingerprint]) -> anyhow::Result<()> {
         let key = casefold(archive);
         self.with(|c| {
             let tx = c.transaction()?;
@@ -197,10 +218,11 @@ impl Db {
                 "INSERT INTO archives(key, name) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET name = excluded.name",
                 params![key, archive],
             )?;
-            for (sha, file) in items {
+            for f in files {
                 tx.execute(
-                    "INSERT OR IGNORE INTO fingerprints(archive, sha256, file_name) VALUES (?1, ?2, ?3)",
-                    params![key, sha, file],
+                    "INSERT OR IGNORE INTO fingerprints(archive, sha256, file_name, file_sha256)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![key, f.sha256, f.file_name, f.file_sha256],
                 )?;
             }
             tx.commit()
@@ -209,24 +231,57 @@ impl Db {
         Ok(())
     }
 
-    /// sha256 -> archived file name, for one archive.
-    pub fn fingerprints(&self, archive: &str) -> anyhow::Result<HashMap<String, String>> {
+    pub fn fingerprints(&self, archive: &str) -> anyhow::Result<Vec<Fingerprint>> {
         let key = casefold(archive);
         self.with(|c| {
-            let mut st =
-                c.prepare("SELECT sha256, file_name FROM fingerprints WHERE archive = ?1")?;
+            let mut st = c.prepare(
+                "SELECT sha256, file_name, file_sha256 FROM fingerprints WHERE archive = ?1",
+            )?;
             let rows = st.query_map(params![key], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                Ok(Fingerprint {
+                    sha256: r.get(0)?,
+                    file_name: r.get(1)?,
+                    file_sha256: r.get(2)?,
+                })
             })?;
             rows.collect()
         })
     }
 
+    /// Before 2.0.7 only the name of the archived file was known: when a folder was deleted and made
+    /// again, a name could end up with two originals, and nothing says which one is right. Those rows are
+    /// dropped (at worst a photo is archived twice). Returns how many.
+    pub fn drop_ambiguous_fingerprints(&self) -> anyhow::Result<usize> {
+        const AMBIGUOUS: &str = "file_sha256 IS NULL AND (archive, file_name) IN
+            (SELECT archive, file_name FROM fingerprints GROUP BY archive, file_name HAVING count(*) > 1)";
+        let archives: Vec<String> = self.with(|c| {
+            let mut st = c.prepare(&format!(
+                "SELECT name FROM archives WHERE key IN (SELECT archive FROM fingerprints WHERE {AMBIGUOUS})"
+            ))?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            rows.collect()
+        })?;
+        let dropped = self.with(|c| {
+            c.execute(
+                &format!("DELETE FROM fingerprints WHERE {AMBIGUOUS}"),
+                [],
+            )
+        })?;
+        for name in archives {
+            self.mirror_fingerprints(&name);
+        }
+        Ok(dropped)
+    }
+
     /// Keeps `impronte/<sha1(casefold(name))>.json` up to date for a rollback to 1.5.0.
     fn mirror_fingerprints(&self, archive: &str) {
-        let Ok(map) = self.fingerprints(archive) else {
+        let Ok(files) = self.fingerprints(archive) else {
             return;
         };
+        let map: HashMap<String, String> = files
+            .into_iter()
+            .map(|f| (f.sha256, f.file_name))
+            .collect();
         let value = serde_json::json!({ "nome": archive, "impronte": map });
         let _ = std::fs::create_dir_all(&self.fingerprints_dir);
         let path = legacy_fingerprint_file(&self.fingerprints_dir, archive);

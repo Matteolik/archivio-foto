@@ -269,8 +269,9 @@ function togli(i) {
   foto.splice(i, 1);
   aggiorna();
 }
-// aggiunge file alla selezione, senza doppioni e senza i file di sistema
-function aggiungi(lista) {
+// aggiunge file alla selezione, senza doppioni e senza i file di sistema (illeggibili: quelli trascinati che
+// il computer non lascia leggere)
+function aggiungi(lista, illeggibili = 0) {
   const gia = new Set(foto.map(f => `${f.name}|${f.size}`));
   let vuoti = 0;
   const grandi = [];
@@ -283,6 +284,7 @@ function aggiungi(lista) {
   }
   fineAttesa();
   const avvisi = [];
+  if (illeggibili) avvisi.push(illeggibili === 1 ? "1 file non leggibile sul computer: escluso." : `${illeggibili} file o cartelle non leggibili sul computer: esclusi.`);
   if (vuoti) avvisi.push(`${vuoti} file arrivati vuoti dall'iPhone (di solito foto non ancora scaricate da iCloud): esclusi. Riprova a sceglierli tra poco.`);
   if (grandi.length) avvisi.push(`Troppo grandi per l'invio (oltre ${mb(MAX_FILE)}), esclusi: ${grandi.join(", ")}.`);
   $("avviso").textContent = avvisi.join(" ");
@@ -305,18 +307,23 @@ function leggiScelta() {
 $("foto").addEventListener("cancel", fineAttesa);
 $("svuota").onclick = () => { foto = []; $("foto").value = ""; fineAttesa(); };
 
-// trascinamento (drag & drop): file singoli o cartelle intere, anche con sottocartelle
+// trascinamento (drag & drop): file singoli o cartelle intere, anche con sottocartelle. Un file illeggibile non
+// ferma gli altri: restituisce quanti non si sono potuti leggere
 async function leggiVoce(voce, out) {
-  if (voce.isFile) {
-    out.push(await new Promise((ok, ko) => voce.file(ok, ko)));
-  } else if (voce.isDirectory) {
-    const lettore = voce.createReader();
-    while (true) {
-      const blocco = await new Promise((ok, ko) => lettore.readEntries(ok, ko));
-      if (!blocco.length) break;
-      for (const v of blocco) await leggiVoce(v, out);
+  let persi = 0;
+  try {
+    if (voce.isFile) {
+      out.push(await new Promise((ok, ko) => voce.file(ok, ko)));
+    } else if (voce.isDirectory) {
+      const lettore = voce.createReader();
+      while (true) {
+        const blocco = await new Promise((ok, ko) => lettore.readEntries(ok, ko));
+        if (!blocco.length) break;
+        for (const v of blocco) persi += await leggiVoce(v, out);
+      }
     }
-  }
+  } catch { persi++; }
+  return persi;
 }
 let profondita = 0;
 document.addEventListener("dragenter", e => { e.preventDefault(); if (++profondita === 1) document.body.classList.add("trascina"); });
@@ -332,8 +339,9 @@ document.addEventListener("drop", async e => {
   if (voci.length) {
     $("scelte").textContent = "Lettura dei file trascinati…";
     const out = [];
-    try { for (const v of voci) await leggiVoce(v, out); } catch {}
-    aggiungi(out.length ? out : [...dt.files]);
+    let persi = 0;
+    for (const v of voci) persi += await leggiVoce(v, out);
+    aggiungi(out.length ? out : [...dt.files], persi);
   } else {
     aggiungi([...dt.files]);
   }
@@ -591,10 +599,13 @@ function esito(s) {
   const t = document.createElement("div");
   t.className = ok ? "ok" : "ko";
   t.style.fontWeight = "600";
-  t.textContent = ok ? "✓ Archiviate" : (s.stato === "fatto" ? "Archiviate con avvisi" : "Non completato");
+  const saltati = s.saltati || [];
+  const niente = !s.nomi.length && s.doppioni > 0;   // nessuna foto nuova: erano tutte li'
+  t.textContent = ok ? (niente ? "✓ Erano già in archivio" : "✓ Archiviate") : (s.stato === "fatto" ? "Archiviate con avvisi" : "Non completato");
   const p = document.createElement("pre");
   p.style.marginTop = "8px";
-  p.textContent = (s.messaggio || "") + (s.errori.length > 5 ? "\n\nElenco completo:\n" + s.errori.join("\n") : "");
+  p.textContent = (s.messaggio || "") + (s.errori.length > 5 ? "\n\nElenco completo:\n" + s.errori.join("\n") : "")
+    + (saltati.length > 5 ? "\n\nTutti i file già presenti:\n" + saltati.join("\n") : "");
   $("testoEsito").append(t, p);
   mostra("esito");
   ultimi();

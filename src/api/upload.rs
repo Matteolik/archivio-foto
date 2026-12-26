@@ -263,20 +263,8 @@ async fn close_file(
         }
         s.last_activity = now_secs();
         let before: u64 = s.received.values().map(|r| r.size).sum();
-        s.received.insert(
-            n,
-            Received {
-                path: done.clone(),
-                original_name,
-                modified_ms,
-                size,
-                done: false,
-                sha256: None,
-                publishing: None,
-                publishing_size: None,
-                keep_original: false,
-            },
-        );
+        let file = Received::new(done.clone(), original_name, modified_ms, size);
+        s.received.insert(n, file);
         Some((s.received.len(), s.total as usize, before))
     });
     let Some((Some((len, total, before)), _)) = updated else {

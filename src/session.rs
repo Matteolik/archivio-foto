@@ -73,9 +73,30 @@ pub struct Received {
     /// ours only if the size matches too.
     #[serde(default)]
     pub publishing_size: Option<u64>,
-    /// The archived version lacks something (sound, animation): the original is kept as well.
+    /// The archived version lacks something (sound, animation): the original counts as not archived.
     #[serde(default)]
     pub keep_original: bool,
+    /// Set once the file is safe in the archive (or was already there): the name of its original in
+    /// `originali/`. Without it the original goes to `non-archiviati/`.
+    #[serde(default)]
+    pub kept_name: Option<String>,
+}
+
+impl Received {
+    pub fn new(path: PathBuf, original_name: String, modified_ms: i64, size: u64) -> Self {
+        Self {
+            path,
+            original_name,
+            modified_ms,
+            size,
+            done: false,
+            sha256: None,
+            publishing: None,
+            publishing_size: None,
+            keep_original: false,
+            kept_name: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +120,9 @@ pub struct Session {
     pub undated: u32,
     pub videos: u32,
     pub duplicates: u32,
+    /// The files behind that number, `IMG_1.HEIC = Roma_001.jpg` (`saltati`).
+    #[serde(default)]
+    pub skipped: Vec<String>,
     /// Live progress line (`dettaglio`), not persisted meaningfully.
     #[serde(default)]
     pub detail: String,
@@ -150,6 +174,7 @@ impl Session {
             undated: 0,
             videos: 0,
             duplicates: 0,
+            skipped: Vec::new(),
             detail: String::new(),
             message: String::new(),
             created: now_secs(),
@@ -159,6 +184,18 @@ impl Session {
             kept: None,
             resumed: false,
             finished: None,
+        }
+    }
+
+    /// Marks a file as processed, whatever happened to it.
+    pub fn close(&mut self, n: u32, kept_name: Option<String>) {
+        self.processed += 1;
+        self.detail.clear();
+        if let Some(r) = self.received.get_mut(&n) {
+            r.done = true;
+            r.publishing = None;
+            r.publishing_size = None;
+            r.kept_name = kept_name;
         }
     }
 
@@ -174,6 +211,7 @@ impl Session {
             "fatte": self.processed,
             "nomi": self.names,
             "doppioni": self.duplicates,
+            "saltati": self.skipped,
             "errori": self.errors,
             "avvisi": self.warnings,
             "senza_data": self.undated,
@@ -249,20 +287,10 @@ impl LegacySession {
         let mut received = BTreeMap::new();
         for (k, r) in self.ricevute {
             let Ok(n) = k.parse::<u32>() else { continue };
-            received.insert(
-                n,
-                Received {
-                    path: PathBuf::from(r.percorso),
-                    original_name: r.nome_file,
-                    modified_ms: r.modifica,
-                    size: r.dimensione,
-                    done: r.fatto,
-                    sha256: None,
-                    publishing: None,
-                    publishing_size: None,
-                    keep_original: false,
-                },
-            );
+            let path = PathBuf::from(r.percorso);
+            let mut file = Received::new(path, r.nome_file, r.modifica, r.dimensione);
+            file.done = r.fatto;
+            received.insert(n, file);
         }
         let folder_display = if self.cartella.is_empty() {
             format!("{display_root}/{}", self.nome)
@@ -283,6 +311,7 @@ impl LegacySession {
             undated: self.senza_data,
             videos: self.video,
             duplicates: self.doppioni,
+            skipped: Vec::new(),
             detail: String::new(),
             folder_display,
             message: self.messaggio,
