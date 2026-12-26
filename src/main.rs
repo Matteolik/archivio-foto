@@ -216,12 +216,13 @@ async fn serve() -> anyhow::Result<()> {
             "imported data from version 1.5.0"
         );
     }
-    let dropped = db.drop_ambiguous_fingerprints()?;
-    if dropped > 0 {
-        tracing::info!(
+    match db.drop_ambiguous_fingerprints() {
+        Ok(0) => {}
+        Ok(dropped) => tracing::info!(
             dropped,
             "fingerprints of older versions pointing at a name given to another file: dropped"
-        );
+        ),
+        Err(e) => tracing::warn!(error = %e, "could not check the fingerprints of older versions"),
     }
 
     // Active sessions: uploads stay available, interrupted conversions are queued again.

@@ -36,7 +36,8 @@ versions are described only here. Each version has a one-line Italian summary (`
 - Page: dropping folders, one file the computer could not read silently left out everything after it.
 - A file copied by hand into the folder during an archive, with the next number, made all the following ones fail; the
   number is now skipped.
-- An original with a name longer than 255 bytes could not be moved to `non-archiviati/`.
+- An original with a name longer than 255 bytes could not be moved to `non-archiviati/`; a folder name within 80
+  characters but too long in bytes (emoji) was accepted and failed after the upload. It is refused at once now.
 
 ### Added
 - **Originals of archived and skipped files are kept for 30 days** (`GIORNI_ORIGINALI`, 0 = delete at once) in

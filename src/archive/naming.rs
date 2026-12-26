@@ -7,6 +7,8 @@ use unicode_normalization::UnicodeNormalization;
 
 const FORBIDDEN: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 const MAX_NAME_CHARS: usize = 80;
+/// File systems allow 255 bytes: room for ` (2)`, `_0001.jpg` and the folder of the originals.
+const MAX_NAME_BYTES: usize = 230;
 
 fn is_windows_reserved(upper: &str) -> bool {
     matches!(upper, "CON" | "PRN" | "AUX" | "NUL")
@@ -35,7 +37,11 @@ pub fn clean_name(raw: &str) -> Option<String> {
     let s = nfc(raw);
     let s = whitespace().replace_all(&s, " ");
     let s = s.trim().trim_end_matches('.').trim().to_string();
-    if s.is_empty() || s.chars().count() > MAX_NAME_CHARS || s.starts_with('.') {
+    if s.is_empty()
+        || s.chars().count() > MAX_NAME_CHARS
+        || s.len() > MAX_NAME_BYTES
+        || s.starts_with('.')
+    {
         return None;
     }
     if s.chars().any(|c| FORBIDDEN.contains(&c) || (c as u32) < 32) {
@@ -139,6 +145,9 @@ mod tests {
         assert!(clean_name(&"x".repeat(80)).is_some());
         assert!(clean_name(&"x".repeat(81)).is_none());
         assert!(clean_name(&"è".repeat(80)).is_some());
+        // 80 characters can still be too many bytes for a file name.
+        assert!(clean_name(&"😀".repeat(50)).is_some());
+        assert!(clean_name(&"😀".repeat(80)).is_none());
     }
 
     #[test]

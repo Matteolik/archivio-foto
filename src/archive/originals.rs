@@ -93,6 +93,9 @@ pub fn expire(dir: &Path, days: u32) {
 /// Archived originals take at most a tenth of the disk and give way when less than a tenth is free; the
 /// oldest uploads go first. The latest one stays even if it is bigger, as long as there is room.
 pub fn trim(dir: &Path, total: u64, free: u64) {
+    if total == 0 {
+        return; // size of the disk unknown
+    }
     let uploads: Vec<(PathBuf, u64)> = uploads(dir)
         .into_iter()
         .map(|(_, folder)| {
@@ -163,6 +166,7 @@ mod tests {
             (100, 50, "c", "the latest stays even if bigger than a tenth"),
             (1000, 30, "c", "70 short of a tenth free: 70 bytes go"),
             (1000, 0, "", "no room at all"),
+            (0, 0, "abc", "size of the disk unknown: nothing goes"),
         ] {
             let dir = three_uploads();
             trim(dir.path(), total, free);
