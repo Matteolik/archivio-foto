@@ -601,7 +601,8 @@ function esito(s) {
   t.style.fontWeight = "600";
   const saltati = s.saltati || [];
   const niente = !s.nomi.length && s.doppioni > 0;   // nessuna foto nuova: erano tutte li'
-  t.textContent = ok ? (niente ? "✓ Erano già in archivio" : "✓ Archiviate") : (s.stato === "fatto" ? "Archiviate con avvisi" : "Non completato");
+  t.textContent = ok ? (niente ? "✓ Erano già in archivio" : "✓ Archiviate")
+    : s.stato !== "fatto" ? "Non completato" : s.nomi.length ? "Archiviate con avvisi" : "Nessun file archiviato";
   const p = document.createElement("pre");
   p.style.marginTop = "8px";
   p.textContent = (s.messaggio || "") + (s.errori.length > 5 ? "\n\nElenco completo:\n" + s.errori.join("\n") : "")

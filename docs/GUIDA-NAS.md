@@ -89,7 +89,14 @@ La prova si fa con un secondo container separato, che non tocca il tuo archivio:
   compare `confronto-<nome>.mp4` (a sinistra il processore, a destra la GPU): guarda pelle, cielo e luci forti.
   Se va bene, aggiungi `- VIDEO_PIPELINE=gpu` al compose e ricrea il Progetto; nel log deve comparire
   `video pipeline: GPU`.
-- Dalla 2.0.6, se la versione archiviata è incompleta (video con audio illeggibile, WebP animata), l'originale finisce
+- Dalla 2.0.7 il NAS tiene per 30 giorni anche gli originali di quello che ha archiviato o saltato come doppione, in
+  `/volume3/docker/archivio-foto/in-arrivo/originali/<nome> - <codice>/`. Il nome dice a quale file corrispondono:
+  `Roma_001 - IMG_1234.HEIC` è l'originale di `Roma_001.jpg`, `saltato - IMG_1235.HEIC` era già in archivio. Se una foto o
+  un video convertito non ti convince, l'originale è lì. Poi si cancellano da soli, e prima se occupano più di un decimo
+  dell'SSD. Per cambiare i giorni: `GIORNI_ORIGINALI` nel compose (0 = cancellati subito, come prima).
+- Dalla 2.0.7 il messaggio dice quali file sono stati saltati e a quale corrispondono (`IMG_1234.HEIC = Roma_001.jpg`).
+- Dalla 2.0.6, se la versione archiviata è incompleta (video con audio illeggibile, WebP animata, dalla
+  2.0.7 anche file con più immagini), l'originale finisce
   anch'esso in `non-archiviati/` e il messaggio dice «archiviati solo in parte».
 - Dalla 2.0.5 un invio lasciato a metà si può riprendere per 48 ore dall'ultimo file arrivato (`ORE_RIPRESA`). Poi le
   foto arrivate intere vanno in `non-archiviati/` e arriva un messaggio su Telegram.

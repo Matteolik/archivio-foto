@@ -8,6 +8,39 @@ On every publish, GitHub Actions reads the first version below and creates the t
 and the image `ghcr.io/matteolik/archivio-foto:X.Y.Z` (and `:latest`). Releases exist from 1.5.0; older
 versions are described only here. Each version has a one-line Italian summary (`In breve`).
 
+## [2.0.7] – 2026-12-26
+
+> In breve: una foto non viene più scambiata per un doppione quando il suo nome è passato a un'altra; RAW non
+> leggibili, PDF e file con più immagini vengono segnalati e l'originale resta sul NAS; gli originali di tutto quello
+> che è stato archiviato restano 30 giorni prima di essere cancellati.
+
+### Fixed
+- **Photos skipped as "già presenti" although they were not in the archive** (since 1.3.0). A duplicate was recognised
+  by the name of the file made from it: after deleting a folder on the NAS (or its last photos) that name could go to
+  another photo, and the first one was skipped and its upload deleted. Now the content of the archived file is
+  compared too (`file_sha256`, new column in `fingerprints`; 2.0.6 ignores it, so going back works). Fingerprints of
+  older versions where one name has two originals are dropped at startup: at worst a photo is archived twice.
+- **A RAW that LibRaw cannot develop was archived as its small preview** (160×120 with real DNGs marked as JPEG XL,
+  the compression iPhone 16 Pro and later can use for ProRAW). It is now reported and its original kept.
+- **Of a file with several pictures only the first was archived, without a word** (multi-page TIFF, HEIC bursts and
+  spatial photos): the message now says so and the original is kept. PDFs are no longer turned into a picture of their
+  first page.
+- Canon CR3 photos were taken for videos and never archived; LibRaw develops them now.
+- Page: dropping folders, one file the computer could not read silently left out everything after it.
+- A file copied by hand into the folder during an archive, with the next number, made all the following ones fail; the
+  number is now skipped.
+- An original with a name longer than 255 bytes could not be moved to `non-archiviati/`.
+
+### Added
+- **Originals of archived and skipped files are kept for 30 days** (`GIORNI_ORIGINALI`, 0 = delete at once) in
+  `/in-arrivo/originali/<name> - <id>/`, named after the archived file (`Roma_001 - IMG_1234.HEIC`). They take at most a
+  tenth of the disk and leave a tenth free: the oldest uploads go first. This is a way back if a conversion or a skipped
+  file turns out wrong, not a second archive.
+- The message and the page name the skipped files and what they match (`IMG_1234.HEIC = Roma_001.jpg`; `saltati` in the
+  API). When nothing was new the page says «Erano già in archivio» instead of «Archiviate», and «Nessun file archiviato»
+  when every file failed.
+- `tests/tools/page_test.py`: the page driven in a real browser against the real program.
+
 ## [2.0.6] – 2026-12-24
 
 > In breve: «Ultimi archivi» è un menu a tendina. Se un file non si può archiviare per intero (audio, animazione) o è

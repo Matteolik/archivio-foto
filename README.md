@@ -8,13 +8,13 @@ folder name and photos/videos, and the NAS archives them in `Archivio/Foto/<name
   byte) keeping EXIF, GPS, capture date and colour profile, with the right orientation;
 - videos as MP4 H.264 + AAC that play everywhere (HDR tone-mapped to SDR, at most Full HD by default); videos that
   already match are remuxed without re-encoding;
-- existing folder: add to it (files already archived there are skipped) or create «<name> (2)»;
+- existing folder: add to it (files already archived there are skipped and named) or create «<name> (2)»;
 - chunked uploads that resume after a dropped connection (fine on cellular), 3 files in parallel, screen kept on;
 - if the container restarts, uploads and conversions resume where they stopped;
 - a Telegram message when done.
 
 Converting RAW to JPEG and HDR/4K video to SDR Full HD loses information by design: only the converted files are
-kept (Matteo's choice).
+kept (Matteo's choice). The originals stay on the NAS for 30 days, as a way back if something looks wrong.
 
 ## How it runs
 One container, one Rust binary (Axum/Tokio) plus libvips, libheif, LibRaw, ExifTool and FFmpeg from Debian. State
@@ -38,6 +38,7 @@ never in this repository.
 | `VIDEO_PIPELINE` | hybrid | `hybrid` (CPU decode and filters, GPU encode) or `gpu` (decode, OpenCL tone mapping, resize and encode on the GPU; tested at startup, CPU fallback per file) |
 | `VIDEO_THREADS` | 0 | x264 threads (0 = FFmpeg decides) |
 | `GIORNI_NON_ARCHIVIATI` | 30 | days the originals that could not be archived are kept in `/in-arrivo/non-archiviati/` |
+| `GIORNI_ORIGINALI` | 30 | days the originals of archived and skipped files are kept in `/in-arrivo/originali/`; 0 = delete at once. At most a tenth of the disk, oldest first |
 | `ORE_RIPRESA` | 48 | hours after its last piece during which an interrupted upload can be resumed; then what arrived is kept in `non-archiviati/` |
 | `INDIRIZZI_CONSENTITI` | | extra host names (comma separated) the page may be opened from; IP addresses, single names, `.internal`, `.local`, `.lan`, `.home.arpa` and `.ts.net` always work |
 | `MAX_FILE_MB` / `MAX_FOTO` | 4096 / 500 | per-file size and files per upload |

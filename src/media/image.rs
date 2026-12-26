@@ -116,7 +116,8 @@ mod tests {
 
     #[test]
     fn header_fields() {
-        let heic = "x: 4032x3024 uchar, 3 bands, srgb, heifload\nwidth: 4032\nvips-loader: heifload\n\
+        let heic =
+            "x: 4032x3024 uchar, 3 bands, srgb, heifload\nwidth: 4032\nvips-loader: heifload\n\
                     exif-ifd0-Model: iPhone (n-pages: 9)\nn-pages: 1\nheif-primary: 0\n";
         let picture = |heif, can_move, frames| Picture {
             heif,

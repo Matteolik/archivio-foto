@@ -151,7 +151,9 @@ async fn finish(app: &App, id: &str) {
 
 /// Name in `originali/` of an original archived as `file_name`: next to each other in the same order.
 fn kept_name(file_name: &str, original_name: &str) -> Option<String> {
-    let stem = file_name.rsplit_once('.').map_or(file_name, |(stem, _)| stem);
+    let stem = file_name
+        .rsplit_once('.')
+        .map_or(file_name, |(stem, _)| stem);
     Some(format!("{stem} - {original_name}"))
 }
 
@@ -584,14 +586,17 @@ async fn find_twins(
     let twins = tokio::task::spawn_blocking(move || {
         let mut index = Index::load(&app2.db, &name);
         index.learn_existing(&app2.db, &folder, &name, &|i, n| {
-            app2.set_detail(
-                &id2,
-                format!("controllo dei file già presenti: {i} di {n}"),
-            )
+            app2.set_detail(&id2, format!("controllo dei file già presenti: {i} di {n}"))
         });
+        let total = originals.len();
         originals
             .into_iter()
-            .filter_map(|h| {
+            .enumerate()
+            .filter_map(|(i, h)| {
+                app2.set_detail(
+                    &id2,
+                    format!("confronto con l'archivio: {} di {total}", i + 1),
+                );
                 let twin = index.twin(&folder, &h)?.to_string();
                 Some((h, twin))
             })
@@ -734,10 +739,9 @@ async fn publish(
         })
         .await;
         let (from, to) = (temp.to_path_buf(), path.clone());
-        let result =
-            tokio::task::spawn_blocking(move || storage::publish_no_overwrite(&from, &to))
-                .await
-                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        let result = tokio::task::spawn_blocking(move || storage::publish_no_overwrite(&from, &to))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
         match result {
             Ok(()) => {
                 storage::give_owner(&path, dest.owner);

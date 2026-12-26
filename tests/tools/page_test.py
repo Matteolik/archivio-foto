@@ -63,6 +63,12 @@ def test_nothing_new_is_not_called_archived(page):
     assert "IMG_7.jpg = Roma_007.jpg" in text, text  # the message shows five, the page all of them
 
 
+def test_nothing_archived_is_not_called_archived(page):
+    text = archive(page, "Roma", [{"name": "note.txt", "mimeType": "text/plain", "buffer": b"no photo here\n" * 100}])
+    assert text.startswith("Nessun file archiviato"), text
+    assert "note.txt" in text, text
+
+
 def main():
     failed = 0
     tests = [f for n, f in globals().items() if n.startswith("test_")]

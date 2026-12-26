@@ -630,6 +630,16 @@ async fn restart_resumes_uploads_and_conversions() {
         files,
         vec!["Riavvio_001.jpg", "Riavvio_002.jpg", "Riavvio_003.mp4"]
     );
+    // The originals archived before the crash and those after it end up together.
+    assert_eq!(
+        listing(&dir.path().join(format!("arrivo/originali/Riavvio - {id}"))),
+        [
+            "Riavvio_001 - b_foto.heic",
+            "Riavvio_002 - a_jpeg_orient6.jpg",
+            "Riavvio_003 - j_hdr_ruotato.MOV"
+        ]
+    );
+    assert!(!dir.path().join("arrivo").join(&id).exists());
 }
 
 #[tokio::test]
@@ -1022,6 +1032,13 @@ async fn crash_while_publishing_is_not_reported_as_duplicate_and_leaves_no_temp_
         (json!(1), json!(0))
     );
     assert_eq!(listing(&folder), [".DS_Store", "Crash_001.jpg"]);
+    assert_eq!(
+        listing(&dir.path().join(format!("arrivo/originali/Crash - {id}"))),
+        ["Crash_001 - a_jpeg_orient6.jpg"]
+    );
+    // The file put on record after the crash is known by its content, like any other.
+    let st = send(&s, "Crash", "coda", &[src]).await;
+    assert_eq!(st["doppioni"], json!(1), "{st}");
 }
 
 #[tokio::test]
@@ -1491,10 +1508,7 @@ async fn a_taken_number_does_not_stop_the_following_photos() {
     let clip = dir.path().join("lento.mp4");
     let old = ["-metadata", "creation_time=2020-01-01T00:00:00Z"];
     let source = ["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30", "-t", "4"];
-    ffmpeg(
-        &[&source[..], &["-c:v", "mpeg4"], &old[..]].concat(),
-        &clip,
-    );
+    ffmpeg(&[&source[..], &["-c:v", "mpeg4"], &old[..]].concat(), &clip);
     let mut files = vec![clip];
     files.extend(jpegs(dir.path(), 2));
     let s = Server::start(dir.path(), &[("VIDEO_PRESET", "veryslow")]);

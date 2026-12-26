@@ -125,4 +125,5 @@ Not measured yet (no DXP2800 during development). Procedure in `BENCHMARK.md`.
   security updates.
 - Weekly rebuild: it brings Debian security updates without human review. It is published only if every check and
   the container test pass. Stopping it would leave security fixes behind; keeping it is the recommended trade-off.
-- RAW→JPEG and HDR/4K→SDR Full HD lose information by design; originals are not kept (Matteo's choice, unchanged).
+- RAW→JPEG and HDR/4K→SDR Full HD lose information by design; originals are not kept (Matteo's choice; since
+  2.0.7 they stay for 30 days as a way back).

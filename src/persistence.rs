@@ -261,12 +261,8 @@ impl Db {
             let rows = st.query_map([], |r| r.get(0))?;
             rows.collect()
         })?;
-        let dropped = self.with(|c| {
-            c.execute(
-                &format!("DELETE FROM fingerprints WHERE {AMBIGUOUS}"),
-                [],
-            )
-        })?;
+        let dropped =
+            self.with(|c| c.execute(&format!("DELETE FROM fingerprints WHERE {AMBIGUOUS}"), []))?;
         for name in archives {
             self.mirror_fingerprints(&name);
         }
@@ -278,10 +274,8 @@ impl Db {
         let Ok(files) = self.fingerprints(archive) else {
             return;
         };
-        let map: HashMap<String, String> = files
-            .into_iter()
-            .map(|f| (f.sha256, f.file_name))
-            .collect();
+        let map: HashMap<String, String> =
+            files.into_iter().map(|f| (f.sha256, f.file_name)).collect();
         let value = serde_json::json!({ "nome": archive, "impronte": map });
         let _ = std::fs::create_dir_all(&self.fingerprints_dir);
         let path = legacy_fingerprint_file(&self.fingerprints_dir, archive);

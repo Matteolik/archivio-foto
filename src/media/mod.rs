@@ -37,8 +37,7 @@ impl Kind {
 
 /// Message used by 1.5.0 for files that are neither photos nor videos.
 const NOT_MEDIA: Kind = Kind::Unsupported("non è una foto né un video leggibile");
-const UNKNOWN_RAW: Kind =
-    Kind::Unsupported("RAW di un tipo che il NAS non sa ancora leggere");
+const UNKNOWN_RAW: Kind = Kind::Unsupported("RAW di un tipo che il NAS non sa ancora leggere");
 const DOCUMENT: Kind = Kind::Unsupported("è un documento PDF, non una foto");
 
 fn magic(path: &Path) -> Vec<u8> {

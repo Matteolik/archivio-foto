@@ -12,7 +12,7 @@ answers the 1.x compose healthcheck (`scripts/python-healthcheck-compat`); the N
   messages), the `> In breve: …` line under each changelog version, `docs/GUIDA-NAS.md`.
 - **Must stay Italian (contract with the NAS and with pages already open on iPhones):** API paths, JSON field names,
   headers `X-Nome-File` / `X-Ultima-Modifica`, environment variables (`QUALITA_JPEG`, `VIDEO_MAX_LATO`, `MAX_FILE_MB`,
-  `MAX_FOTO`, `MIN_LIBERO_GB`, `ORE_RIPRESA`, `INDIRIZZI_CONSENTITI`, `CARTELLA_FOTO`, `CARTELLA_ARRIVO`, `PORTA`, `VERSIONE`, `TELEGRAM_*`), volume paths
+  `MAX_FOTO`, `MIN_LIBERO_GB`, `ORE_RIPRESA`, `GIORNI_ORIGINALI`, `INDIRIZZI_CONSENTITI`, `CARTELLA_FOTO`, `CARTELLA_ARRIVO`, `PORTA`, `VERSIONE`, `TELEGRAM_*`), volume paths
   `/foto` and `/in-arrivo`, the on-disk JSON in `/in-arrivo`, the JavaScript in `static/index.html`.
 
 ## Versions and publishing (Matteo's choice)
@@ -38,13 +38,15 @@ answers the 1.x compose healthcheck (`scripts/python-healthcheck-compat`); the N
   `/salute`). Responses must stay byte-compatible in meaning with 1.5.0.
 - `src/worker.rs` one session at a time: classify → date → SHA-256 → sort → prepare folder → convert (bounded by
   `MAX_CONVERSIONS`, `IMAGE_WORKERS`, `VIDEO_WORKERS`) → check the output → publish strictly in order, numbering at
-  publish time. **Originals are never deleted unless archived or duplicate**: anything else ends up in
-  `/in-arrivo/non-archiviati/` (expires after `GIORNI_NON_ARCHIVIATI`).
+  publish time. **The worker never deletes an original**: archived and duplicate ones go to `/in-arrivo/originali/`
+  (`GIORNI_ORIGINALI`), anything else to `/in-arrivo/non-archiviati/` (`GIORNI_NON_ARCHIVIATI`); only
+  `src/archive/originals.rs` deletes them, by age and space. In doubt, archive: a photo twice is harmless, a lost one is not.
 - `src/media/` external tools only, as low-priority processes: `image.rs` (libvips), `raw.rs` (LibRaw `dcraw_emu` +
   ExifTool), `video.rs` (FFprobe JSON, remux/HW/software plans, FFmpeg), `metadata.rs` (EXIF via kamadak-exif),
   `process.rs` (spawn, cancel, timeout).
 - `src/archive/` naming rules (NFC, case-insensitive folders, Windows names, `(2)`), storage (free space, chown,
-  hashing, publish without overwrite), deduplication (per-archive SHA-256 of originals).
+  hashing, publish without overwrite), deduplication (per-archive SHA-256 of originals, checked against the content of
+  the archived file: a name alone proves nothing), originals (kept for a while).
 - `src/persistence.rs` SQLite (sessions, history, fingerprints) + idempotent import of 1.5.0 JSON + JSON mirror of
   fingerprints/recent list for rollback.
 - `static/` page, icon (blue `#20588c`, Matteo's choice), manifest — embedded in the binary.
@@ -56,6 +58,8 @@ answers the 1.x compose healthcheck (`scripts/python-healthcheck-compat`); the N
   (integration tests in `tests/integration.rs` run the real binary on temp folders with `tests/fixtures/`).
 - Run locally: `CARTELLA_FOTO=/tmp/f CARTELLA_ARRIVO=/tmp/a PORTA=8098 MIN_LIBERO_GB=0 target/release/archivio-foto`,
   then drive `static/index.html` with Playwright for UI changes.
+- Page test: `python3 tests/tools/page_test.py target/release/archivio-foto [chromium|webkit]` (needs Playwright; not in
+  CI yet). Add a test there for every change of the page.
 - Container test + RAM measurements: `bash tests/tools/container_smoke.sh <image> <version>` (also run by CI).
 - Compare outputs with another build: `python3 tests/tools/compare_outputs.py <dirA> <dirB>` (test-only Python).
 - Video benchmark on the NAS: `archivio-benchmark <video>` inside the container (see `docs/BENCHMARK.md`).
