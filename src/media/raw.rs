@@ -29,24 +29,6 @@ pub async fn is_raw(path: &Path, cancel: &CancellationToken) -> bool {
     }
 }
 
-/// A TIFF-based file LibRaw cannot develop, but that is a RAW all the same: a DNG, or a file whose first
-/// picture says it is only a reduced copy of another. libvips would open that small preview.
-pub async fn starts_with_preview(path: &Path, cancel: &CancellationToken) -> bool {
-    let a = args([
-        OsString::from("-j"),
-        "-n".into(),
-        "-IFD0:SubfileType".into(),
-        "-IFD0:DNGVersion".into(),
-        path.into(),
-    ]);
-    let Ok(out) = run("exiftool", &a, false, cancel, Duration::from_secs(60)).await else {
-        return false;
-    };
-    let info: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-    let reduced = info[0]["SubfileType"].as_u64().unwrap_or(0) & 1 == 1;
-    reduced || !info[0]["DNGVersion"].is_null()
-}
-
 pub async fn to_jpeg(
     src: &Path,
     dst: &Path,

@@ -143,6 +143,9 @@ pub struct Session {
     /// Resumed after a restart (`ripresa`).
     #[serde(default)]
     pub resumed: bool,
+    /// Archive attempts since the last file done (see `worker::MAX_CRASHES`).
+    #[serde(default)]
+    pub crashes: u32,
     #[serde(default)]
     pub finished: Option<f64>,
     /// Originals that were not archived and were kept on the NAS (`non_archiviati`): count and folder.
@@ -183,6 +186,7 @@ impl Session {
             renamed: false,
             kept: None,
             resumed: false,
+            crashes: 0,
             finished: None,
         }
     }
@@ -190,6 +194,7 @@ impl Session {
     /// Marks a file as processed, whatever happened to it.
     pub fn close(&mut self, n: u32, kept_name: Option<String>) {
         self.processed += 1;
+        self.crashes = 0;
         self.detail.clear();
         if let Some(r) = self.received.get_mut(&n) {
             r.done = true;
@@ -320,6 +325,7 @@ impl LegacySession {
             renamed: self.rinominata,
             last_activity: 0.0,
             resumed: state == State::Queued,
+            crashes: 0,
             finished: None,
             kept: None,
         })

@@ -145,6 +145,7 @@ const INSIEME = SU_IOS ? 1 : Math.max(1, Math.min(8, Number("{{UPLOAD_PARALLEL}}
 const MAX_FILE = (Number("{{MAX_FILE_MB}}") || 4096) * 1048576;   // il NAS rifiuta file piu' grandi (MAX_FILE_MB)
 let limite = INSIEME, erroriLinea = 0;   // con la linea instabile si scende a un file alla volta
 let foto = [], invio = null, attivo = false, finiti = new Set(), inviati = [];
+let nuovo = false;   // invio appena creato: sul NAS non c'e' ancora niente, inutile chiedere dove era arrivato ogni file
 // invio interrotto (pagina chiusa o file non piu' leggibili): si riprende riscegliendo le stesse foto
 let ripresa = null;   // { id, nome, elenco: [[nome, dimensione], ...] }
 const CHIAVE_ELENCO = "archivioFotoElenco";
@@ -414,7 +415,7 @@ $("archivia").onclick = async () => {
     }
     const s = await api("/api/sessione", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ nome: cartella, modo, totale: foto.length }) });
-    invio = s.id; finiti = new Set(); inviati = foto.map(() => 0);
+    invio = s.id; finiti = new Set(); inviati = foto.map(() => 0); nuovo = true;
     limite = INSIEME; erroriLinea = 0;
     try { localStorage.setItem("archivioFotoInvio", invio); } catch {}
     salvaElenco(invio, cartella);
@@ -429,7 +430,7 @@ function riprendi() {
   const scelte = new Map(foto.map(f => [`${f.name}|${f.size}`, f]));
   const nuove = ripresa.elenco.map(([n, d]) => scelte.get(`${n}|${d}`) || { name: n, size: d, mancante: true });
   const ignorate = foto.length - nuove.filter(f => !f.mancante).length;
-  foto = nuove; invio = ripresa.id; finiti = new Set(); inviati = foto.map(() => 0);
+  foto = nuove; invio = ripresa.id; finiti = new Set(); inviati = foto.map(() => 0); nuovo = false;
   chiudiRipresa();
   $("avviso").textContent = ignorate > 0 ? `${ignorate} file scelti non facevano parte di quell'invio: ignorati.` : "";
   $("avviso").classList.toggle("nascosto", !(ignorate > 0));
@@ -465,10 +466,11 @@ async function posizione(i) {
   const d = await api(`/api/foto/${invio}/${i}`);
   return d;
 }
-// un file, a pezzi: dopo un calo di linea chiede al NAS dove era arrivato e riparte da li'
+// un file, a pezzi: dopo un calo di linea chiede al NAS dove era arrivato e riparte da li'. In un invio nuovo non
+// chiede niente: una richiesta in meno per foto, che da rete cellulare si sente
 async function inviaFile(i) {
   const f = foto[i];
-  let da = 0, errori = 0, chiesto = false;
+  let da = 0, errori = 0, chiesto = nuovo;
   while (true) {
     try {
       if (!chiesto) {
@@ -561,7 +563,7 @@ async function carica() {
     else pulsantiFermo("riprova", ...(finiti.size && finiti.size < foto.length ? ["parziale"] : []));
   }
 }
-$("riprova").onclick = carica;
+$("riprova").onclick = () => { nuovo = false; carica(); };
 window.addEventListener("beforeunload", e => { if (attivo) { e.preventDefault(); e.returnValue = ""; } });
 
 async function segui(id) {

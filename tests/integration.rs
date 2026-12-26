@@ -474,12 +474,11 @@ async fn archives_every_format_in_order_and_skips_duplicates() {
         .iter()
         .all(|f| f.starts_with("Budapest_0") && !f.contains("parziale")));
     // Chronological order (undated files last, like 1.5.0 when the page sends no file date):
-    // k (Jul 30) · SDR clip 08:00 local · HEIC 09:00 · rotated HEIC 09:30 · JPEG 10:00:05 · HDR video 10:30 ·
-    // WebP 11:00 · then the undated PNG, GIF and DNG (its date sits in IFD0, which 1.5.0 ignored too).
-    // Failed files take no number.
+    // k (Jul 30) · DNG 08:00 · SDR clip 08:00 local · HEIC 09:00 · rotated HEIC 09:30 · JPEG 10:00:05 ·
+    // HDR video 10:30 · WebP 11:00 · then the undated PNG and GIF. Failed files take no number.
     let expected = [
-        "001.mp4", "002.mp4", "003.jpg", "004.jpg", "005.jpg", "006.mp4", "007.jpg", "008.jpg",
-        "009.mp4", "010.jpg",
+        "001.mp4", "002.jpg", "003.mp4", "004.jpg", "005.jpg", "006.jpg", "007.mp4", "008.jpg",
+        "009.jpg", "010.mp4",
     ];
     let got: Vec<String> = files
         .iter()
@@ -487,19 +486,20 @@ async fn archives_every_format_in_order_and_skips_duplicates() {
         .collect();
     assert_eq!(got, expected);
     // JPEG copied byte for byte.
-    let jpeg = folder.join(&files[4]);
+    let jpeg = folder.join(&files[5]);
     assert_eq!(
         std::fs::read(&jpeg).expect("jpeg"),
         std::fs::read(fixture("a_jpeg_orient6.jpg")).expect("src")
     );
     // HEIC: EXIF date, GPS and orientation 1.
-    let heic = folder.join(&files[2]);
+    let heic = folder.join(&files[3]);
     assert_eq!(exif_tag(&heic, "DateTimeOriginal"), "2026:08:02 09:00:00");
     assert!(exif_tag(&heic, "GPSLatitude").starts_with("47.49"));
     assert_eq!(exif_tag(&heic, "Orientation"), "1");
     // RAW: make/model copied, orientation 1.
-    assert_eq!(exif_tag(&folder.join(&files[9]), "Model"), "iPhone 15 Pro");
-    assert_eq!(exif_tag(&folder.join(&files[9]), "Orientation"), "1");
+    assert_eq!(exif_tag(&folder.join(&files[1]), "Model"), "iPhone 15 Pro");
+    assert_eq!(exif_tag(&folder.join(&files[1]), "Orientation"), "1");
+    assert!(msg.contains("2 senza data di scatto"), "{msg}");
     let probe = |f: &str, arg: &str| {
         Command::new("ffprobe")
             .args([
@@ -520,7 +520,7 @@ async fn archives_every_format_in_order_and_skips_duplicates() {
     // HDR video: H.264 High 8-bit bt709, Full HD, portrait.
     assert_eq!(
         probe(
-            &files[5],
+            &files[6],
             "stream=codec_name,profile,pix_fmt,width,height,color_transfer"
         ),
         "h264,High,1080,1920,yuv420p,bt709"
@@ -529,7 +529,7 @@ async fn archives_every_format_in_order_and_skips_duplicates() {
     let frames: u32 = Command::new("ffprobe")
         .args(["-v", "error", "-count_frames", "-select_streams", "v:0"])
         .args(["-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
-        .arg(folder.join(&files[8]))
+        .arg(folder.join(&files[9]))
         .output()
         .ok()
         .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
@@ -537,7 +537,7 @@ async fn archives_every_format_in_order_and_skips_duplicates() {
     assert!(frames > 1, "{frames}");
     // Compatible SDR clip: remuxed, same size as the original stream.
     assert_eq!(
-        probe(&files[1], "stream=codec_name,width,height"),
+        probe(&files[2], "stream=codec_name,width,height"),
         "h264,1280,720"
     );
 
@@ -1587,4 +1587,103 @@ async fn originals_stay_for_a_month_then_go() {
     send(&s, "Mese", "nuova", std::slice::from_ref(&photo)).await;
     assert!(listing(&other.path().join("arrivo/originali")).is_empty());
     assert_eq!(listing(&s.photos().join("Mese")), ["Mese_001.jpg"]);
+}
+
+/// An uncompressed TIFF of one flat picture; the pixels are a hole in the file, so it takes no space.
+fn flat_tiff(path: &Path, side: u32) -> u64 {
+    let mut b = b"II*\0\x08\0\0\0".to_vec();
+    let size = side * side * 3;
+    let tags: [(u16, u16, u32, u32); 10] = [
+        (256, 4, 1, side),
+        (257, 4, 1, side),
+        (258, 3, 3, 200),
+        (259, 3, 1, 1),
+        (262, 3, 1, 2),
+        (273, 4, 1, 4096),
+        (277, 3, 1, 3),
+        (278, 4, 1, side),
+        (279, 4, 1, size),
+        (284, 3, 1, 1),
+    ];
+    b.extend((tags.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in tags {
+        b.extend(tag.to_le_bytes());
+        b.extend(kind.to_le_bytes());
+        b.extend(count.to_le_bytes());
+        b.extend(value.to_le_bytes());
+    }
+    b.resize(200, 0);
+    b.extend([8, 0, 8, 0, 8, 0]);
+    let total = 4096 + u64::from(size);
+    let mut f = std::fs::File::create(path).expect("create");
+    f.write_all(&b)
+        .and_then(|_| f.set_len(total))
+        .expect("tiff");
+    total
+}
+
+#[tokio::test]
+async fn a_big_tiff_does_not_go_through_memory() {
+    if !tools_available() {
+        eprintln!("media tools missing: test skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let s = Server::start(dir.path(), &[]);
+    let (_, r) = new_session(&s, "Grande", "nuova", 1).await;
+    let id = r["id"].as_str().expect("id").to_string();
+    // 300 MB, already on the NAS: only the closing piece is sent.
+    let part = dir.path().join(format!("arrivo/{id}/0000.parte"));
+    let size = flat_tiff(&part, 10_000);
+    let url = s.url(&format!("/api/foto/{id}/0?da={size}&totale={size}"));
+    let name = [("x-nome-file", "grande.tiff")];
+    let (code, r) = call(reqwest::Method::PUT, &url, Some(vec![]), &name).await;
+    assert_eq!(code, 200, "{r}");
+    let st = archive_and_wait(&s, &id).await;
+    assert_eq!(st["nomi"], json!(["Grande_001.jpg"]), "{st}");
+    let status = std::fs::read_to_string(format!("/proc/{}/status", s.child.id())).expect("proc");
+    let peak: u64 = status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmHWM:"))
+        .and_then(|v| v.trim().trim_end_matches(" kB").parse().ok())
+        .expect("peak memory");
+    assert!(peak < 100_000, "{peak} kB in memory for a 300 MB file");
+}
+
+#[tokio::test]
+async fn an_upload_that_keeps_killing_the_program_is_given_up() {
+    if !tools_available() {
+        eprintln!("media tools missing: test skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let clip = dir.path().join("lento.mp4");
+    let source = ["-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30", "-t", "8"];
+    ffmpeg(&[&source[..], &["-c:v", "mpeg4"]].concat(), &clip);
+    let mut s = Server::start(dir.path(), &[("VIDEO_PRESET", "veryslow")]);
+    let (_, r) = new_session(&s, "Ostinato", "nuova", 1).await;
+    let id = r["id"].as_str().expect("id").to_string();
+    upload(&s, &id, 0, &clip, 1 << 20).await;
+    let url = s.url(&format!("/api/archivia/{id}"));
+    call(reqwest::Method::POST, &url, None, &[]).await;
+    for _ in 0..3 {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let (_, st) = get(&s, &format!("/api/stato/{id}")).await;
+            if st["dettaglio"].as_str().unwrap_or("").starts_with("video") {
+                break;
+            }
+            assert!(Instant::now() < deadline && st["stato"] != "fatto", "{st}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        s = s.crash_and_restart(); // SIGKILL, like the memory limit of the container
+    }
+    let st = wait(&s, &id).await;
+    assert_eq!(st["stato"], "errore", "{st}");
+    let msg = st["messaggio"].as_str().unwrap_or("");
+    assert!(msg.contains("interrotto 3 volte"), "{msg}");
+    let kept = dir
+        .path()
+        .join(format!("arrivo/non-archiviati/Ostinato - {id}"));
+    assert_eq!(listing(&kept), ["lento.mp4"]);
 }

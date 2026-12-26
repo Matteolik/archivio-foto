@@ -20,6 +20,7 @@ pub struct Picture {
     pub can_move: bool,
     /// Pictures in the file (frames, pages, a burst); only the first can be archived.
     pub frames: u32,
+    pub tiff: bool,
 }
 
 /// `None` if libvips cannot read the file.
@@ -43,6 +44,7 @@ fn parse_header(text: &str) -> Picture {
         heif: loader.starts_with("heif"),
         can_move: loader.starts_with("gif") || loader.starts_with("webp"),
         frames: field("n-pages").trim().parse().unwrap_or(1),
+        tiff: loader.starts_with("tiff"),
     }
 }
 
@@ -123,6 +125,7 @@ mod tests {
             heif,
             can_move,
             frames,
+            tiff: false,
         };
         assert_eq!(parse_header(heic), picture(true, false, 1));
         assert_eq!(
@@ -133,5 +136,6 @@ mod tests {
             parse_header("vips-loader: pngload\n"),
             picture(false, false, 1)
         );
+        assert!(parse_header("vips-loader: tiffload\n").tiff);
     }
 }

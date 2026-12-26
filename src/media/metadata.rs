@@ -1,7 +1,13 @@
-//! Capture date and orientation from EXIF (kamadak-exif reads JPEG, HEIF, PNG, WebP and TIFF-based RAW).
+//! Capture date and orientation from EXIF: kamadak-exif for JPEG, HEIF, PNG and WebP; ExifTool for TIFF and
+//! RAW, because kamadak-exif reads a whole TIFF into memory (a file bigger than the memory of the container
+//! would kill the program) and does not know the RAW formats that are not TIFFs.
 
+use super::process::{args, run};
 use jiff::civil::DateTime;
+use std::ffi::OsString;
 use std::path::Path;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExifInfo {
@@ -13,6 +19,9 @@ pub struct ExifInfo {
     pub orientation: u32,
     /// OffsetTimeOriginal (e.g. `-04:00`) in minutes: the time zone the photo was taken in.
     pub offset_minutes: Option<i32>,
+    /// The first picture of the file is only a small preview of the real one, as in camera RAW files
+    /// (known only from `read_tiff_or_raw`).
+    pub starts_with_preview: bool,
 }
 
 /// `+02:00` / `-0400` → minutes east of UTC.
@@ -46,7 +55,58 @@ fn parse_date(s: &str) -> Option<DateTime> {
     DateTime::strptime("%Y:%m:%d %H:%M:%S", &s).ok()
 }
 
-/// Reads EXIF; never panics on malformed data (errors give an empty result).
+fn millis(subsec: &str) -> u32 {
+    let padded: String = format!("{subsec:0<3}").chars().take(3).collect();
+    padded.parse().unwrap_or(0)
+}
+
+/// TIFF and camera RAW. Errors give an empty result.
+pub async fn read_tiff_or_raw(path: &Path, cancel: &CancellationToken) -> ExifInfo {
+    let a = args(
+        [
+            "-j",
+            "-n",
+            "-EXIF:DateTimeOriginal",
+            "-EXIF:CreateDate",
+            "-IFD0:ModifyDate",
+            "-EXIF:SubSecTimeOriginal",
+            "-EXIF:OffsetTimeOriginal",
+            "-IFD0:Orientation",
+            "-IFD0:SubfileType",
+            "-IFD0:DNGVersion",
+        ]
+        .map(OsString::from)
+        .into_iter()
+        .chain([path.into()]),
+    );
+    match run("exiftool", &a, false, cancel, Duration::from_secs(60)).await {
+        Ok(out) => from_exiftool(&out.stdout),
+        Err(_) => from_exiftool(b""),
+    }
+}
+
+fn from_exiftool(json: &[u8]) -> ExifInfo {
+    let parsed: serde_json::Value = serde_json::from_slice(json).unwrap_or_default();
+    let field = |name: &str| &parsed[0][name];
+    let text = |name: &str| match field(name) {
+        serde_json::Value::String(s) => Some(s.trim().to_string()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    let date = |name: &str| text(name).and_then(|s| parse_date(&s));
+    ExifInfo {
+        taken: date("DateTimeOriginal")
+            .or_else(|| date("CreateDate"))
+            .or_else(|| date("ModifyDate")),
+        subsec_ms: text("SubSecTimeOriginal").map_or(0, |s| millis(&s)),
+        orientation: field("Orientation").as_u64().unwrap_or(1) as u32,
+        offset_minutes: text("OffsetTimeOriginal").and_then(|o| parse_offset(&o)),
+        starts_with_preview: field("SubfileType").as_u64().unwrap_or(0) & 1 == 1
+            || !field("DNGVersion").is_null(),
+    }
+}
+
+/// JPEG, HEIF, PNG, WebP. Never panics on malformed data (errors give an empty result).
 pub fn read(path: &Path) -> ExifInfo {
     let mut info = ExifInfo {
         orientation: 1,
@@ -75,8 +135,7 @@ pub fn read(path: &Path) -> ExifInfo {
         .get_field(exif::Tag::SubSecTimeOriginal, exif::In::PRIMARY)
         .and_then(ascii)
     {
-        let padded: String = format!("{sub:0<3}").chars().take(3).collect();
-        info.subsec_ms = padded.parse().unwrap_or(0);
+        info.subsec_ms = millis(&sub);
     }
     if let Some(o) = data
         .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
@@ -89,6 +148,27 @@ pub fn read(path: &Path) -> ExifInfo {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn exiftool_fields() {
+        let raw = r#"[{"SourceFile": "x", "DateTimeOriginal": "2026:08:02 08:00:00", "ModifyDate": "2026:09:01 00:00:00",
+            "SubSecTimeOriginal": "04", "OffsetTimeOriginal": "-04:00", "Orientation": 6, "SubfileType": 1}]"#;
+        let info = from_exiftool(raw.as_bytes());
+        assert_eq!(info.taken, parse_date("2026:08:02 08:00:00"));
+        assert_eq!((info.subsec_ms, info.orientation), (40, 6));
+        assert_eq!(info.offset_minutes, Some(-240));
+        assert!(info.starts_with_preview);
+        assert!(from_exiftool(br#"[{"DNGVersion": "1 7 1 0"}]"#).starts_with_preview);
+        let none = from_exiftool(b"not json");
+        assert_eq!((none.taken, none.orientation), (None, 1));
+        assert!(!none.starts_with_preview);
+        assert_eq!(
+            from_exiftool(br#"[{"SubSecTimeOriginal": 7}]"#).subsec_ms,
+            700
+        );
+    }
+
     #[test]
     fn offsets() {
         assert_eq!(super::parse_offset("+02:00"), Some(120));

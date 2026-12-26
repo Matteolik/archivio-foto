@@ -42,7 +42,8 @@ answers the 1.x compose healthcheck (`scripts/python-healthcheck-compat`); the N
   (`GIORNI_ORIGINALI`), anything else to `/in-arrivo/non-archiviati/` (`GIORNI_NON_ARCHIVIATI`); only
   `src/archive/originals.rs` deletes them, by age and space. In doubt, archive: a photo twice is harmless, a lost one is not.
 - `src/media/` external tools only, as low-priority processes: `image.rs` (libvips), `raw.rs` (LibRaw `dcraw_emu` +
-  ExifTool), `video.rs` (FFprobe JSON, remux/HW/software plans, FFmpeg), `metadata.rs` (EXIF via kamadak-exif),
+  ExifTool), `video.rs` (FFprobe JSON, remux/HW/software plans, FFmpeg), `metadata.rs` (EXIF: kamadak-exif, but ExifTool for
+  TIFF and RAW: a whole file must never go through the memory of the program),
   `process.rs` (spawn, cancel, timeout).
 - `src/archive/` naming rules (NFC, case-insensitive folders, Windows names, `(2)`), storage (free space, chown,
   hashing, publish without overwrite), deduplication (per-archive SHA-256 of originals, checked against the content of

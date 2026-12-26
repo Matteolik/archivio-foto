@@ -73,6 +73,43 @@ def test_nothing_archived_is_not_called_archived(page):
     assert "note.txt" in text, text
 
 
+def file_requests(page):
+    """Requests about single files, in order, as `PUT 0` or `GET 1`."""
+    seen = []
+    page.on("request", lambda r: "/api/foto/" in r.url and seen.append(f"{r.method} {r.url.split('/')[-1].split('?')[0]}"))
+    return seen
+
+
+def test_new_photos_take_one_request_each(page):
+    seen = file_requests(page)
+    archive(page, "Roma", [photo(f"IMG_{n}.jpg", n) for n in range(3)])
+    assert sorted(seen) == ["PUT 0", "PUT 1", "PUT 2"], seen
+
+
+def test_interrupted_upload_sends_only_what_is_missing(page):
+    photos = [photo("IMG_1.jpg", 1), photo("IMG_2.jpg", 2)]
+    # The page was closed after the first photo.
+    page.evaluate("""async size => {
+      const s = await (await fetch('/api/sessione', { method: 'POST', body: JSON.stringify({ nome: 'Roma', modo: 'nuova', totale: 2 }) })).json();
+      localStorage.setItem('archivioFotoInvio', s.id);
+      localStorage.setItem('archivioFotoElenco', JSON.stringify({ id: s.id, nome: 'Roma', elenco: [['IMG_1.jpg', size], ['IMG_2.jpg', size]] }));
+    }""", len(JPEG) + 1)
+    page.evaluate("""async bytes => {
+      const id = localStorage.getItem('archivioFotoInvio');
+      await fetch(`/api/foto/${id}/0?da=0&totale=${bytes.length}`, { method: 'PUT', body: new Uint8Array(bytes), headers: { 'X-Nome-File': 'IMG_1.jpg' } });
+    }""", list(photos[0]["buffer"]))
+    page.reload()
+    page.wait_for_selector("#ripresa:not(.nascosto)")
+    assert "1 di 2 file sono già sul NAS" in page.inner_text("#testoRipresa"), page.inner_text("#testoRipresa")
+    seen = file_requests(page)
+    page.set_input_files("#foto", photos)
+    page.click("#archivia")
+    page.wait_for_selector("#esito:not(.nascosto)")
+    text = page.inner_text("#testoEsito")
+    assert text.startswith("✓ Archiviate") and "2 foto in «Roma»" in text, text
+    assert "PUT 0" not in seen and seen.count("PUT 1") == 1, seen
+
+
 def main():
     failed = 0
     tests = [f for n, f in globals().items() if n.startswith("test_")]

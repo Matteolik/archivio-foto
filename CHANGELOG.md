@@ -12,7 +12,7 @@ versions are described only here. Each version has a one-line Italian summary (`
 
 > In breve: una foto non viene più scambiata per un doppione quando il suo nome è passato a un'altra; RAW non
 > leggibili, PDF e file con più immagini vengono segnalati e l'originale resta sul NAS; gli originali di tutto quello
-> che è stato archiviato restano 30 giorni prima di essere cancellati.
+> che è stato archiviato restano 30 giorni prima di essere cancellati. L'invio da rete cellulare fa metà delle attese.
 
 ### Fixed
 - **Photos skipped as "già presenti" although they were not in the archive** (since 1.3.0). A duplicate was recognised
@@ -25,7 +25,14 @@ versions are described only here. Each version has a one-line Italian summary (`
 - **Of a file with several pictures only the first was archived, without a word** (multi-page TIFF, HEIC bursts and
   spatial photos): the message now says so and the original is kept. PDFs are no longer turned into a picture of their
   first page.
+- **A TIFF or DNG bigger than the memory of the container killed the program, which started again on the same upload
+  and died again, forever.** The whole file went through memory just to read its date. ExifTool reads TIFF and RAW
+  metadata now: with a 600 MB TIFF the program peaks at 18 MB instead of 588, and a 2 GB one is archived inside
+  `mem_limit: 1536m`. As a safety net, an upload on which the program dies 3 times in a row without finishing a file is
+  given up: its originals go to `non-archiviati/` and Telegram says so.
 - Canon CR3 photos were taken for videos and never archived; LibRaw develops them now.
+- RAW files that are not TIFFs (Olympus, Fujifilm, Panasonic, Canon CR3) and DNGs with the date outside the Exif block
+  were "senza data" and ended up after all the others.
 - Page: dropping folders, one file the computer could not read silently left out everything after it.
 - A file copied by hand into the folder during an archive, with the next number, made all the following ones fail; the
   number is now skipped.
@@ -40,6 +47,11 @@ versions are described only here. Each version has a one-line Italian summary (`
   API). When nothing was new the page says «Erano già in archivio» instead of «Archiviate», and «Nessun file archiviato»
   when every file failed.
 - `tests/tools/page_test.py`: the page driven in a real browser against the real program.
+
+### Changed
+- Page: a photo of a new upload takes one request instead of two (it asked the NAS how much of each file had arrived,
+  even when nothing could have). With a 60 ms round trip, 60 photos wait 4.2 s instead of 8.0. Resumed uploads still ask.
+- The number of pictures and the type of a file come from a single `vipsheader` call.
 
 ## [2.0.6] – 2026-12-24
 

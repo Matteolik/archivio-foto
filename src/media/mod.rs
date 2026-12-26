@@ -112,8 +112,14 @@ pub async fn classify(path: &Path, cancel: &CancellationToken) -> Kind {
         Hint::Raw if raw::is_raw(path, cancel).await => Kind::Raw,
         Hint::Raw => UNKNOWN_RAW,
         Hint::Tiff if raw::is_raw(path, cancel).await => Kind::Raw,
-        // The first picture of a RAW is a small preview: it must not pass for the photo.
-        Hint::Tiff if raw::starts_with_preview(path, cancel).await => UNKNOWN_RAW,
+        // libvips would open the small preview of a RAW: it must not pass for the photo.
+        Hint::Tiff
+            if metadata::read_tiff_or_raw(path, cancel)
+                .await
+                .starts_with_preview =>
+        {
+            UNKNOWN_RAW
+        }
         Hint::Tiff => picture().await.unwrap_or(NOT_MEDIA),
         Hint::Movie => match movie().await {
             Some(v) => v,

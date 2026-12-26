@@ -19,6 +19,9 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+/// Times in a row the program may die (killed, out of memory) on an upload before giving it up.
+const MAX_CRASHES: u32 = 3;
+
 enum Failure {
     /// Shutdown in progress: the session stays queued and resumes at the next start.
     Interrupted,
@@ -96,6 +99,7 @@ pub async fn run(app: Arc<App>, mut queue: mpsc::UnboundedReceiver<String>) {
         }
         match execute(&app, &id).await {
             Err(Failure::Interrupted) => {
+                app.change(&id, |s| s.crashes = 0).await;
                 tracing::info!(session = %id, "interrupted by shutdown, will resume at next start");
                 break;
             }
@@ -238,9 +242,19 @@ async fn analyse(app: &App, id: &str) -> Result<Vec<Item>, Failure> {
             return Err(Failure::Interrupted);
         }
         let kind = media::classify(&r.path, &app.cancel).await;
+        let slow = match &kind {
+            Kind::Raw => true,
+            Kind::Image(p) => p.tiff,
+            _ => false,
+        };
+        let from_exiftool = if slow {
+            Some(metadata::read_tiff_or_raw(&r.path, &app.cancel).await)
+        } else {
+            None
+        };
         let path = r.path.clone();
         let (exif, sha) = tokio::task::spawn_blocking(move || {
-            let exif = metadata::read(&path);
+            let exif = from_exiftool.unwrap_or_else(|| metadata::read(&path));
             let sha = storage::sha256_file(&path).ok();
             (exif, sha)
         })
@@ -529,10 +543,19 @@ fn spawn_conversion(app: &Arc<App>, id: &str, item: &Item, temp: PathBuf) -> Joi
 }
 
 async fn execute(app: &Arc<App>, id: &str) -> Result<(), Failure> {
+    // Counted before starting and cleared by every file done: it only grows if the program dies here.
     let before = app
-        .change(id, |s| s.state = State::Converting)
+        .change(id, |s| {
+            s.state = State::Converting;
+            s.crashes += 1;
+        })
         .await
         .ok_or(Failure::Fatal("sessione sparita".into()))?;
+    if before.crashes > MAX_CRASHES {
+        return Err(Failure::Fatal(format!(
+            "il programma si è interrotto {MAX_CRASHES} volte di seguito su questo invio"
+        )));
+    }
     if before.started {
         // Before listing the files still to do, or an already published one would count as a duplicate.
         let folder = app.cfg.photos_dir.join(&before.name);
