@@ -158,6 +158,12 @@ async fn new_session(s: &Server, name: &str, mode: &str, total: usize) -> (u16, 
 
 /// Uploads a file in pieces, resuming from the server's position like the page.
 async fn upload(s: &Server, id: &str, n: usize, file: &Path, piece: usize) {
+    upload_dated(s, id, n, file, piece, 0).await;
+}
+
+/// The same, with the date the browser knows for the file (milliseconds, 0 = unknown).
+async fn upload_dated(s: &Server, id: &str, n: usize, file: &Path, piece: usize, modified: i64) {
+    let modified = modified.to_string();
     let data = std::fs::read(file).expect("fixture");
     let name = file
         .file_name()
@@ -175,7 +181,7 @@ async fn upload(s: &Server, id: &str, n: usize, file: &Path, piece: usize) {
                 data.len()
             )),
             Some(data[from..to].to_vec()),
-            &[("x-nome-file", &name), ("x-ultima-modifica", "0")],
+            &[("x-nome-file", &name), ("x-ultima-modifica", &modified)],
         )
         .await;
         if code == 409 {
@@ -1686,4 +1692,128 @@ async fn an_upload_that_keeps_killing_the_program_is_given_up() {
         .path()
         .join(format!("arrivo/non-archiviati/Ostinato - {id}"));
     assert_eq!(listing(&kept), ["lento.mp4"]);
+}
+
+/// Modification time in seconds since 1970.
+fn file_time(path: &Path) -> i64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .mtime()
+}
+
+#[tokio::test]
+async fn archived_files_have_the_date_of_the_original() {
+    if !tools_available() {
+        eprintln!("skipped: media tools missing");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let s = Server::start(dir.path(), &[]); // time zone: Europe/Rome
+    let photo = |name: &str, date: &str, offset: &str| {
+        let p = dir.path().join(name);
+        std::fs::copy(fixture("a_jpeg_orient6.jpg"), &p).expect("copy");
+        let done = Command::new("exiftool")
+            .args(["-q", "-overwrite_original"])
+            .arg(format!("-DateTimeOriginal={date}"))
+            .arg(format!("-OffsetTimeOriginal={offset}"))
+            .arg(&p)
+            .status()
+            .expect("exiftool");
+        assert!(done.success());
+        p
+    };
+    let utc = |s: &str| s.parse::<jiff::Timestamp>().expect("date").as_second();
+    let start = jiff::Timestamp::now().as_second();
+    // file, date known by the browser, expected date (None = the day of the archive, as before)
+    let files: Vec<(PathBuf, i64, Option<i64>)> = vec![
+        // Capture date wins over the date of the file, in the time zone it was taken in, if known.
+        (
+            photo("new_york.jpg", "2025:01:10 10:00:00", "-05:00"),
+            1_700_000_000_000,
+            Some(utc("2025-01-10T15:00:00Z")),
+        ),
+        (
+            photo("winter.jpg", "2025:01:11 10:00:00", ""),
+            0,
+            Some(utc("2025-01-11T09:00:00Z")),
+        ),
+        (fixture("b_foto.heic"), 0, Some(utc("2026-08-02T07:00:00Z"))),
+        (
+            fixture("i_proraw.dng"),
+            0,
+            Some(utc("2026-08-02T06:00:00Z")),
+        ),
+        // iPhone video (10:30 +02:00), then one with only a UTC date.
+        (
+            fixture("j_hdr_ruotato.MOV"),
+            0,
+            Some(utc("2026-08-02T08:30:00Z")),
+        ),
+        (
+            fixture("l_h264_sdr.mp4"),
+            0,
+            Some(utc("2026-08-02T06:00:00Z")),
+        ),
+        // No capture date: the date of the file.
+        (
+            fixture("d_trasparente.png"),
+            1_600_000_000_000,
+            Some(1_600_000_000),
+        ),
+        // Nothing known, or a camera with a wrong clock.
+        (fixture("e_animata.gif"), 0, None),
+        (photo("future.jpg", "2099:01:01 10:00:00", ""), 0, None),
+    ];
+    let (_, r) = new_session(&s, "Date", "nuova", files.len()).await;
+    let id = r["id"].as_str().expect("id").to_string();
+    for (i, (f, modified, _)) in files.iter().enumerate() {
+        upload_dated(&s, &id, i, f, 1 << 20, *modified).await;
+    }
+    let st = archive_and_wait(&s, &id).await;
+    assert_eq!(
+        st["nomi"].as_array().map(Vec::len),
+        Some(files.len()),
+        "{st}"
+    );
+    let originals = dir.path().join(format!("arrivo/originali/Date - {id}"));
+    let kept = listing(&originals);
+    for (f, _, expected) in &files {
+        let name = f.file_name().and_then(|n| n.to_str()).expect("name");
+        let original = kept
+            .iter()
+            .find(|k| k.ends_with(&format!(" - {name}")))
+            .unwrap_or_else(|| panic!("{name} not in {kept:?}"));
+        let stem = &original[..original.find(" - ").expect("stem")];
+        let archived = listing(&s.photos().join("Date"))
+            .into_iter()
+            .find(|a| a.starts_with(stem))
+            .expect("archived");
+        if name == "i_proraw.dng" {
+            // Its capture date is outside the Exif block, where the JPEG must have it.
+            let jpeg = s.photos().join("Date").join(&archived);
+            assert_eq!(
+                exif_tag(&jpeg, "ExifIFD:DateTimeOriginal"),
+                "2026:08:02 08:00:00"
+            );
+        }
+        for p in [
+            s.photos().join("Date").join(archived),
+            originals.join(original),
+        ] {
+            match expected {
+                Some(t) => assert_eq!(file_time(&p), *t, "{name}: {}", p.display()),
+                None => assert!(
+                    (start - 5..=start + 300).contains(&file_time(&p)),
+                    "{name}: {}",
+                    p.display()
+                ),
+            }
+        }
+    }
+    // An old date does not make the kept originals expire at once.
+    let s = s.crash_and_restart();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(listing(&originals).len(), files.len());
+    drop(s);
 }

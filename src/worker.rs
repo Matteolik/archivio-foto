@@ -16,6 +16,7 @@ use jiff::tz::TimeZone;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -43,6 +44,9 @@ struct Item {
     dated: bool,
     sha256: Option<String>,
     key: (DateTime, u32, String, u32),
+    /// Date given to the archived file: the capture, else the date the browser knew for the file. `None`
+    /// (nothing known, or in the future because of a wrong clock) leaves the day of the archive.
+    file_date: Option<SystemTime>,
 }
 
 /// The converted temporary file and the SHA-256 of its content.
@@ -207,6 +211,28 @@ pub fn kept_line(app: &App, kept: &(u32, String)) -> String {
     )
 }
 
+/// See `Item::file_date`.
+fn file_date(
+    captured: Option<jiff::Timestamp>,
+    subsec_ms: u32,
+    modified_ms: i64,
+) -> Option<SystemTime> {
+    let latest = SystemTime::now() + Duration::from_secs(86_400);
+    let captured = captured.map(|t| t.as_millisecond() + i64::from(subsec_ms));
+    [captured, Some(modified_ms).filter(|ms| *ms > 0)]
+        .into_iter()
+        .flatten()
+        .filter_map(|ms| {
+            let distance = Duration::from_millis(ms.unsigned_abs());
+            if ms < 0 {
+                UNIX_EPOCH.checked_sub(distance)
+            } else {
+                UNIX_EPOCH.checked_add(distance)
+            }
+        })
+        .find(|date| *date <= latest)
+}
+
 fn local_from_ms(ms: i64) -> Option<DateTime> {
     if ms <= 0 {
         return None;
@@ -268,6 +294,17 @@ async fn analyse(app: &App, id: &str) -> Result<Vec<Item>, Failure> {
             Kind::Unsupported(_) => (None, 0),
             _ => (exif.taken, exif.subsec_ms),
         };
+        let captured = match &kind {
+            Kind::Video(v) => v.taken_at,
+            _ => taken.and_then(|t| metadata::instant(t, exif.offset_minutes)),
+        };
+        let file_date = file_date(captured, subsec, r.modified_ms);
+        if let Some(date) = file_date {
+            // The original too, for as long as it is kept.
+            if let Err(e) = storage::set_file_date(&r.path, date) {
+                tracing::warn!(file = %r.original_name, error = %e, "date of the original not set");
+            }
+        }
         let dated = taken.is_some();
         let when = taken
             .or_else(|| local_from_ms(r.modified_ms))
@@ -281,6 +318,7 @@ async fn analyse(app: &App, id: &str) -> Result<Vec<Item>, Failure> {
             dated,
             key: (when, subsec, r.original_name.to_lowercase(), n),
             sha256: sha.or(r.sha256.clone()),
+            file_date,
         });
     }
     // Videos with only a UTC time (cameras other than the iPhone) are put in the time zone the photos
@@ -744,6 +782,13 @@ async fn publish(
     let ext = if it.kind.is_video() { "mp4" } else { "jpg" };
     let size = std::fs::metadata(temp).map(|m| m.len()).ok();
     let missing = missing_part(&it.kind);
+    if let Some(date) = it.file_date {
+        // Before publishing, which writes it to disk together with the file. Without it the photo is safe
+        // anyway: only the date is wrong.
+        if let Err(e) = storage::set_file_date(temp, date) {
+            tracing::warn!(file = %it.original_name, error = %e, "file date not set");
+        }
+    }
     let before = dest.number;
     let file_name = loop {
         dest.number += 1;

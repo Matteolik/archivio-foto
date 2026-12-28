@@ -37,6 +37,15 @@ pub fn give_owner(path: &Path, owner: Option<(u32, u32)>) {
     }
 }
 
+/// Sets the modification time. Linux has no way to set a creation time; Samba shows the oldest of the times
+/// it knows as the creation date, so this one gives both columns in Windows.
+pub fn set_file_date(path: &Path, date: std::time::SystemTime) -> std::io::Result<()> {
+    std::fs::File::options()
+        .write(true)
+        .open(path)?
+        .set_modified(date)
+}
+
 /// SHA-256 of a file, streamed in 1 MiB blocks.
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;

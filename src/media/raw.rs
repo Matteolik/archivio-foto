@@ -90,6 +90,8 @@ pub async fn to_jpeg(
             "-IFD0:ModifyDate".into(),
             "-IFD0:Artist".into(),
             "-IFD0:Copyright".into(),
+            // Some DNGs have the capture date here; the Exif block, if it has one, wins (copied after).
+            "-ExifIFD:DateTimeOriginal<IFD0:DateTimeOriginal".into(),
             "-ExifIFD:all".into(),
             "-GPS:all".into(),
             "--MakerNotes".into(),

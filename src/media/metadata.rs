@@ -41,6 +41,19 @@ pub fn parse_offset(s: &str) -> Option<i32> {
     (h <= 14 && m < 60).then_some(sign * (h * 60 + m))
 }
 
+/// The moment of a local capture time: in the time zone it was taken in if known, else in the NAS one.
+pub fn instant(local: DateTime, offset_minutes: Option<i32>) -> Option<jiff::Timestamp> {
+    match offset_minutes.and_then(|m| jiff::tz::Offset::from_seconds(m * 60).ok()) {
+        Some(offset) => offset.to_timestamp(local).ok(),
+        None => Some(
+            jiff::tz::TimeZone::system()
+                .to_zoned_datetime(local)
+                .ok()?
+                .timestamp(),
+        ),
+    }
+}
+
 fn ascii(field: &exif::Field) -> Option<String> {
     match &field.value {
         exif::Value::Ascii(v) => v
@@ -176,5 +189,14 @@ mod tests {
         assert_eq!(super::parse_offset("-0930"), Some(-570));
         assert_eq!(super::parse_offset("02:00"), None);
         assert_eq!(super::parse_offset(""), None);
+    }
+
+    #[test]
+    fn moments() {
+        let local = parse_date("2026:08:02 10:00:00").expect("date");
+        let at = |offset| instant(local, offset).map(|t| t.to_string());
+        assert_eq!(at(Some(-240)).as_deref(), Some("2026-08-02T14:00:00Z"));
+        assert_eq!(at(Some(120)).as_deref(), Some("2026-08-02T08:00:00Z"));
+        assert!(at(None).is_some());
     }
 }

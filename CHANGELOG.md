@@ -8,6 +8,26 @@ On every publish, GitHub Actions reads the first version below and creates the t
 and the image `ghcr.io/matteolik/archivio-foto:X.Y.Z` (and `:latest`). Releases exist from 1.5.0; older
 versions are described only here. Each version has a one-line Italian summary (`In breve`).
 
+## [2.1.0] – 2026-12-28
+
+> In breve: i file sul NAS hanno la data dello scatto, non più quella dell'invio: da Windows e Mac si ordinano per data
+> come gli originali. Vale per i file archiviati da questa versione in poi.
+
+### Added
+- **Archived files have the date of the original** (modification time) instead of the day of the archive: the capture
+  date (EXIF; `creationdate` or `creation_time` of videos), or the date the browser knows for the file when there is
+  none. The capture time zone is honoured when the file has it, otherwise it is the one of the NAS. Dates in the future
+  (wrong clock) are ignored. Linux cannot set a creation time, but Samba derives it from this one, so Windows shows the
+  same date in both columns (checked with Samba 4.19). The originals kept in `/in-arrivo` get it too; their 30 days
+  still count from the upload.
+
+### Fixed
+- RAW files with the capture date outside the Exif block (some DNG, Kodak DCR) lost it in the JPEG.
+
+### Notes
+- Files archived by earlier versions are not touched: they keep the day of the archive as file date. Their capture date
+  is inside the photo, as always.
+
 ## [2.0.7] – 2026-12-26
 
 > In breve: una foto non viene più scambiata per un doppione quando il suo nome è passato a un'altra; RAW non

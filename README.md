@@ -3,7 +3,7 @@
 A small self-hosted web app for a home NAS: from an iPhone (page added to the Home Screen) or a computer you pick a
 folder name and photos/videos, and the NAS archives them in `Archivio/Foto/<name>/`:
 
-- ordered by capture date and renamed `<name>_001.jpg`, `<name>_002.mp4`, …
+- ordered by capture date and renamed `<name>_001.jpg`, `<name>_002.mp4`, …, with that date as the date of the file;
 - photos as JPEG (HEIC/HEIF/AVIF, RAW/DNG/Apple ProRAW, PNG, WebP, TIFF, GIF, BMP converted; JPEG copied byte for
   byte) keeping EXIF, GPS, capture date and colour profile, with the right orientation;
 - videos as MP4 H.264 + AAC that play everywhere (HDR tone-mapped to SDR, at most Full HD by default); videos that

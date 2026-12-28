@@ -37,7 +37,7 @@ answers the 1.x compose healthcheck (`scripts/python-healthcheck-compat`); the N
   `/api/ultimi`), `upload.rs` (chunked resumable `PUT/GET /api/foto/{id}/{n}`), `health.rs` (page, icon, manifest,
   `/salute`). Responses must stay byte-compatible in meaning with 1.5.0.
 - `src/worker.rs` one session at a time: classify → date → SHA-256 → sort → prepare folder → convert (bounded by
-  `MAX_CONVERSIONS`, `IMAGE_WORKERS`, `VIDEO_WORKERS`) → check the output → publish strictly in order, numbering at
+  `MAX_CONVERSIONS`, `IMAGE_WORKERS`, `VIDEO_WORKERS`) → check the output → give it the date of the original → publish strictly in order, numbering at
   publish time. **The worker never deletes an original**: archived and duplicate ones go to `/in-arrivo/originali/`
   (`GIORNI_ORIGINALI`), anything else to `/in-arrivo/non-archiviati/` (`GIORNI_NON_ARCHIVIATI`); only
   `src/archive/originals.rs` deletes them, by age and space. In doubt, archive: a photo twice is harmless, a lost one is not.
@@ -67,4 +67,4 @@ answers the 1.x compose healthcheck (`scripts/python-healthcheck-compat`); the N
 
 ## Outside this repository
 - Project notes live in the claude.ai Project "Self Hosting": `claude/progetti/archivio-foto.md` (scheda) and one line
-  in `claude/registro.md` for every change.
+  in `claude/novita.md` for every change.

@@ -5,6 +5,7 @@
 //! 2. hardware encoding (Intel Quick Sync / VAAPI) when enabled and available;
 //! 3. software encoding with exactly the 1.5.0 settings (x264 CRF 20 veryfast, tone mapping for HDR).
 
+use super::metadata::{instant, parse_offset};
 use super::process::{self, args, RunError};
 use crate::config::{Acceleration, Config};
 use jiff::civil::DateTime;
@@ -40,6 +41,8 @@ pub struct VideoInfo {
     /// Capture time in UTC when only `creation_time` was available (not Apple's local time): the
     /// worker turns it into local time with the time zone of the photos of the same upload.
     pub taken_utc: Option<jiff::Timestamp>,
+    /// The exact moment of the capture, whatever the time zone (for the date of the file).
+    pub taken_at: Option<jiff::Timestamp>,
 }
 
 /// Codecs FFmpeg cannot decode (Apple Positional Audio Codec of recent iPhones, unknown tracks).
@@ -126,9 +129,13 @@ fn parse_info(json: &Value) -> Option<VideoInfo> {
     };
     // Apple's local capture time first, then the UTC creation time converted to local time (the NAS
     // time zone here; the worker may correct it with the photos' time zone).
-    let apple = tag("com.apple.quicktime.creationdate").and_then(|d| {
+    let apple_tag = tag("com.apple.quicktime.creationdate");
+    let apple = apple_tag.as_deref().and_then(|d| {
         DateTime::strptime("%Y-%m-%dT%H:%M:%S", d.chars().take(19).collect::<String>()).ok()
     });
+    let apple_offset = apple_tag
+        .as_deref()
+        .and_then(|d| parse_offset(d.get(19..)?));
     let taken_utc = if apple.is_some() {
         None
     } else {
@@ -143,6 +150,10 @@ fn parse_info(json: &Value) -> Option<VideoInfo> {
     };
     let taken =
         apple.or_else(|| taken_utc.map(|ts| ts.to_zoned_datetime(TimeZone::system()).datetime()));
+    let taken_at = match apple {
+        Some(local) => instant(local, apple_offset),
+        None => taken_utc,
+    };
     Some(VideoInfo {
         codec: s(video, "codec_name"),
         profile: s(video, "profile"),
@@ -162,6 +173,7 @@ fn parse_info(json: &Value) -> Option<VideoInfo> {
         audio_map,
         audio_unusable,
         taken_utc,
+        taken_at,
     })
 }
 
