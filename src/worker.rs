@@ -297,7 +297,8 @@ async fn analyse(app: &App, id: &str) -> Result<Vec<Item>, Failure> {
         let captured = match &kind {
             Kind::Video(v) => v.taken_at,
             _ => taken.and_then(|t| metadata::instant(t, exif.offset_minutes)),
-        };
+        }
+        .filter(|_| !taken.is_some_and(metadata::is_placeholder));
         let file_date = file_date(captured, subsec, r.modified_ms);
         if let Some(date) = file_date {
             // The original too, for as long as it is kept.

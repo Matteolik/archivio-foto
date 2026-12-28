@@ -133,9 +133,10 @@ fn parse_info(json: &Value) -> Option<VideoInfo> {
     let apple = apple_tag.as_deref().and_then(|d| {
         DateTime::strptime("%Y-%m-%dT%H:%M:%S", d.chars().take(19).collect::<String>()).ok()
     });
-    let apple_offset = apple_tag
-        .as_deref()
-        .and_then(|d| parse_offset(d.get(19..)?));
+    let apple_offset = apple_tag.as_deref().and_then(|d| {
+        let after = d.get(19..)?;
+        parse_offset(after.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit()))
+    });
     let taken_utc = if apple.is_some() {
         None
     } else {
@@ -1105,6 +1106,20 @@ scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p,setparams=color_primaries=bt709
         )
         .await;
         assert!(r.is_ok());
+    }
+
+    #[test]
+    fn capture_moment_with_every_form_of_offset() {
+        for (date, moment) in [
+            ("2025-07-10T10:00:00-0400", "2025-07-10T14:00:00Z"),
+            ("2025-07-10T10:00:00.000-0400", "2025-07-10T14:00:00Z"),
+            ("2025-07-10T10:00:00Z", "2025-07-10T10:00:00Z"),
+        ] {
+            let j = serde_json::json!({"streams": [{"codec_type": "video", "codec_name": "h264"}],
+                "format": {"tags": {"com.apple.quicktime.creationdate": date}}});
+            let at = parse_info(&j).and_then(|v| v.taken_at);
+            assert_eq!(at.map(|t| t.to_string()).as_deref(), Some(moment), "{date}");
+        }
     }
 
     #[test]

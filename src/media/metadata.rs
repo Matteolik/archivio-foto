@@ -17,16 +17,19 @@ pub struct ExifInfo {
     pub subsec_ms: u32,
     /// EXIF orientation (1 if absent).
     pub orientation: u32,
-    /// OffsetTimeOriginal (e.g. `-04:00`) in minutes: the time zone the photo was taken in.
+    /// Offset (e.g. `-04:00`) that goes with `taken`, in minutes: the time zone the photo was taken in.
     pub offset_minutes: Option<i32>,
     /// The first picture of the file is only a small preview of the real one, as in camera RAW files
     /// (known only from `read_tiff_or_raw`).
     pub starts_with_preview: bool,
 }
 
-/// `+02:00` / `-0400` → minutes east of UTC.
+/// `+02:00` / `-0400` / `Z` → minutes east of UTC.
 pub fn parse_offset(s: &str) -> Option<i32> {
     let s = s.trim();
+    if s == "Z" {
+        return Some(0);
+    }
     let (sign, rest) = match s.chars().next()? {
         '+' => (1, &s[1..]),
         '-' => (-1, &s[1..]),
@@ -39,6 +42,12 @@ pub fn parse_offset(s: &str) -> Option<i32> {
     let h: i32 = digits[..2].parse().ok()?;
     let m: i32 = digits[2..].parse().ok()?;
     (h <= 14 && m < 60).then_some(sign * (h * 60 + m))
+}
+
+/// Not the date of a picture: the clock of the camera was reset (first day of the epochs in use), or nonsense.
+pub fn is_placeholder(date: DateTime) -> bool {
+    date.year() < 1900
+        || (matches!(date.year(), 1904 | 1970 | 1980) && date.month() == 1 && date.day() == 1)
 }
 
 /// The moment of a local capture time: in the time zone it was taken in if known, else in the NAS one.
@@ -84,6 +93,8 @@ pub async fn read_tiff_or_raw(path: &Path, cancel: &CancellationToken) -> ExifIn
             "-IFD0:ModifyDate",
             "-EXIF:SubSecTimeOriginal",
             "-EXIF:OffsetTimeOriginal",
+            "-EXIF:OffsetTimeDigitized",
+            "-EXIF:OffsetTime",
             "-IFD0:Orientation",
             "-IFD0:SubfileType",
             "-IFD0:DNGVersion",
@@ -106,14 +117,19 @@ fn from_exiftool(json: &[u8]) -> ExifInfo {
         serde_json::Value::Number(n) => Some(n.to_string()),
         _ => None,
     };
-    let date = |name: &str| text(name).and_then(|s| parse_date(&s));
+    let date = |name: &str, offset: &str| {
+        let taken = text(name).and_then(|s| parse_date(&s))?;
+        Some((taken, text(offset).and_then(|o| parse_offset(&o))))
+    };
+    let (taken, offset_minutes) = date("DateTimeOriginal", "OffsetTimeOriginal")
+        .or_else(|| date("CreateDate", "OffsetTimeDigitized"))
+        .or_else(|| date("ModifyDate", "OffsetTime"))
+        .unzip();
     ExifInfo {
-        taken: date("DateTimeOriginal")
-            .or_else(|| date("CreateDate"))
-            .or_else(|| date("ModifyDate")),
+        taken,
         subsec_ms: text("SubSecTimeOriginal").map_or(0, |s| millis(&s)),
         orientation: field("Orientation").as_u64().unwrap_or(1) as u32,
-        offset_minutes: text("OffsetTimeOriginal").and_then(|o| parse_offset(&o)),
+        offset_minutes: offset_minutes.flatten(),
         starts_with_preview: field("SubfileType").as_u64().unwrap_or(0) & 1 == 1
             || !field("DNGVersion").is_null(),
     }
@@ -132,18 +148,17 @@ pub fn read(path: &Path) -> ExifInfo {
     let Ok(data) = exif::Reader::new().read_from_container(&mut reader) else {
         return info;
     };
-    let get = |tag: exif::Tag| {
-        data.get_field(tag, exif::In::PRIMARY)
-            .and_then(ascii)
-            .and_then(|s| parse_date(&s))
+    let text = |tag: exif::Tag| data.get_field(tag, exif::In::PRIMARY).and_then(ascii);
+    let get = |date: exif::Tag, offset: exif::Tag| {
+        let taken = text(date).and_then(|s| parse_date(&s))?;
+        Some((taken, text(offset).and_then(|o| parse_offset(&o))))
     };
-    info.offset_minutes = data
-        .get_field(exif::Tag::OffsetTimeOriginal, exif::In::PRIMARY)
-        .and_then(ascii)
-        .and_then(|o| parse_offset(&o));
-    info.taken = get(exif::Tag::DateTimeOriginal)
-        .or_else(|| get(exif::Tag::DateTimeDigitized))
-        .or_else(|| get(exif::Tag::DateTime));
+    let (taken, offset) = get(exif::Tag::DateTimeOriginal, exif::Tag::OffsetTimeOriginal)
+        .or_else(|| get(exif::Tag::DateTimeDigitized, exif::Tag::OffsetTimeDigitized))
+        .or_else(|| get(exif::Tag::DateTime, exif::Tag::OffsetTime))
+        .unzip();
+    info.taken = taken;
+    info.offset_minutes = offset.flatten();
     if let Some(sub) = data
         .get_field(exif::Tag::SubSecTimeOriginal, exif::In::PRIMARY)
         .and_then(ascii)
@@ -187,6 +202,7 @@ mod tests {
         assert_eq!(super::parse_offset("+02:00"), Some(120));
         assert_eq!(super::parse_offset("-04:00"), Some(-240));
         assert_eq!(super::parse_offset("-0930"), Some(-570));
+        assert_eq!(super::parse_offset("Z"), Some(0));
         assert_eq!(super::parse_offset("02:00"), None);
         assert_eq!(super::parse_offset(""), None);
     }

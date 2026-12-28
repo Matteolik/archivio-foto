@@ -1723,6 +1723,17 @@ async fn archived_files_have_the_date_of_the_original() {
         assert!(done.success());
         p
     };
+    let digitized = photo("digitized.jpg", "2025:01:12 10:00:00", "");
+    let done = Command::new("exiftool")
+        .args(["-q", "-overwrite_original", "-DateTimeOriginal="])
+        .args([
+            "-ExifIFD:CreateDate=2025:01:12 10:00:00",
+            "-OffsetTimeDigitized=-05:00",
+        ])
+        .arg(&digitized)
+        .status()
+        .expect("exiftool");
+    assert!(done.success());
     let utc = |s: &str| s.parse::<jiff::Timestamp>().expect("date").as_second();
     let start = jiff::Timestamp::now().as_second();
     // file, date known by the browser, expected date (None = the day of the archive, as before)
@@ -1754,6 +1765,20 @@ async fn archived_files_have_the_date_of_the_original() {
             fixture("l_h264_sdr.mp4"),
             0,
             Some(utc("2026-08-02T06:00:00Z")),
+        ),
+        // Only the digitized date, with its own time zone.
+        (digitized, 0, Some(utc("2025-01-12T15:00:00Z"))),
+        // A camera with its clock reset: the date of the file.
+        (
+            photo("reset.jpg", "1980:01:01 00:03:00", ""),
+            1_600_000_000_000,
+            Some(1_600_000_000),
+        ),
+        // An old scan with its real date.
+        (
+            photo("scan.jpg", "1950:06:01 12:00:00", "+00:00"),
+            1_600_000_000_000,
+            Some(utc("1950-06-01T12:00:00Z")),
         ),
         // No capture date: the date of the file.
         (
